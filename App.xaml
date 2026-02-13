@@ -1,0 +1,36 @@
+<Application x:Class="FlashNote.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/Markdig.Wpf;component/Themes/Generic.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <SolidColorBrush x:Key="WindowBackground" Color="#FFFFFF"/>
+            <SolidColorBrush x:Key="HeaderBackground" Color="#F9F9F9"/>
+            <SolidColorBrush x:Key="CardBackground" Color="#FFFFFF"/>
+            
+            <SolidColorBrush x:Key="PrimaryText" Color="#333333"/>
+            <SolidColorBrush x:Key="SecondaryText" Color="#999999"/>
+            
+            <SolidColorBrush x:Key="DateTodayColor" Color="#666666"/> 
+            <SolidColorBrush x:Key="DateTomorrowColor" Color="#999999"/> 
+            <SolidColorBrush x:Key="DateFutureColor" Color="#BBBBBB"/> 
+            
+            <SolidColorBrush x:Key="IconColor" Color="#AAAAAA"/>
+            <SolidColorBrush x:Key="IconHoverColor" Color="#666666"/>
+            <SolidColorBrush x:Key="BorderBrush" Color="#EEEEEE"/>
+            <SolidColorBrush x:Key="SeparatorBrush" Color="#F0F0F0"/>
+            <SolidColorBrush x:Key="HoverBackground" Color="#F5F7FA"/>
+            <SolidColorBrush x:Key="SelectedBorder" Color="#22C55E"/>
+            <SolidColorBrush x:Key="DimmerBrush" Color="#000000"/>
+            
+            <Color x:Key="ShadowColor">#FF000000</Color>
+            
+            <SolidColorBrush x:Key="DecorateBar" Color="#E0E0E0"/>
+        </ResourceDictionary>
+    </Application.Resources>
+
+</Application>

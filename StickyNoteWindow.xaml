@@ -1,0 +1,147 @@
+<Window x:Class="FlashNote.StickyNoteWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:helpers="clr-namespace:FlashNote.Helpers"
+        xmlns:md="clr-namespace:Markdig.Wpf;assembly=Markdig.Wpf"
+        Title="Note" Height="500" Width="400"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="CanResizeWithGrip"
+        MouseLeftButtonDown="OnMouseLeftButtonDown"
+        Opacity="0">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+    </Window.Resources>
+
+    <Border x:Name="CardBorder" Background="{DynamicResource CardBackground}" CornerRadius="8" 
+            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Margin="10"
+            RenderTransformOrigin="0.5,0.5">
+        
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="15" ShadowDepth="4" Opacity="0.15" Color="{DynamicResource ShadowColor}"/>
+        </Border.Effect>
+        
+        <Border.RenderTransform>
+            <ScaleTransform x:Name="WindowScale" ScaleX="0.5" ScaleY="0.5"/>
+        </Border.RenderTransform>
+        
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="32"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Header -->
+            <Grid Grid.Row="0" Background="{DynamicResource HeaderBackground}" 
+                  MouseLeftButtonDown="OnHeaderDown">
+                
+                <Border CornerRadius="8,8,0,0" Background="{DynamicResource HeaderBackground}"/>
+                <Rectangle Width="30" Height="4" Fill="{DynamicResource DecorateBar}" RadiusX="2" RadiusY="2" 
+                           HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,5" Opacity="0.5"/>
+                
+                <!-- 标题 (第一行内容) -->
+                <TextBlock Text="{Binding NoteTitle}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{DynamicResource SecondaryText}" FontSize="12"
+                           TextTrimming="CharacterEllipsis" MaxWidth="150" IsHitTestVisible="False"/>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="8,0,0,0">
+                    <!-- Mode Toggle Button (Obsidian style) -->
+                    <Button x:Name="ModeToggleBtn" Click="OnToggleModeClick"
+                            Background="Transparent" BorderThickness="0"
+                            Foreground="{DynamicResource SecondaryText}"
+                            Cursor="Hand" FontSize="13" Padding="4,2"
+                            ToolTip="切换阅读/编辑模式">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Bd" Background="{TemplateBinding Background}" 
+                                                    CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBackground}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,8,0">
+                    <Button Content="✕" Click="OnCloseClick"
+                            Foreground="{DynamicResource IconColor}" Background="Transparent" BorderThickness="0"
+                            FontWeight="Bold" Cursor="Hand" FontSize="14">
+                        <Button.Style>
+                            <Style TargetType="Button">
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border Background="{TemplateBinding Background}">
+                                                <ContentPresenter/>
+                                            </Border>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                                <Style.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter Property="Foreground" Value="#FF6B6B"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Content Area -->
+            <Grid x:Name="ContentGrid" Grid.Row="1" Margin="2" Background="Transparent"
+                  PreviewMouseLeftButtonDown="OnViewerLeftButtonDown">
+                
+                <!-- Reading Mode: Markdown Viewer -->
+                <md:MarkdownViewer x:Name="NoteViewer"
+                                   Markdown="{Binding RenderText}" 
+                                   Visibility="{Binding IsNotEditing, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                   Background="Transparent"
+                                   Foreground="{DynamicResource PrimaryText}"
+                                   Padding="12"/>
+
+                <!-- Source/Edit Mode: TextBox -->
+                <TextBox x:Name="NoteEditor"
+                         Text="{Binding NoteContent, UpdateSourceTrigger=PropertyChanged}"
+                         Visibility="{Binding IsEditing, Converter={StaticResource BooleanToVisibilityConverter}}"
+                         Background="Transparent" BorderThickness="0"
+                         TextWrapping="Wrap" AcceptsReturn="True"
+                         Padding="12" FontSize="14" FontFamily="Microsoft YaHei"
+                         Foreground="{DynamicResource PrimaryText}"
+                         SelectionBrush="{DynamicResource SelectedBorder}"
+                         CaretBrush="{DynamicResource PrimaryText}"
+                         VerticalScrollBarVisibility="Auto"
+                         TextChanged="OnContentChanged"
+                         PreviewKeyDown="OnEditorPreviewKeyDown">
+                    <TextBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="加粗   **text**" Click="OnInsertBold" />
+                            <MenuItem Header="斜体   *text*" Click="OnInsertItalic" />
+                            <Separator/>
+                            <MenuItem Header="一级标题  # " Click="OnInsertH1" />
+                            <MenuItem Header="二级标题  ## " Click="OnInsertH2" />
+                            <MenuItem Header="三级标题  ### " Click="OnInsertH3" />
+                            <Separator/>
+                            <MenuItem Header="引用   > " Click="OnInsertQuote" />
+                            <MenuItem Header="代码块  ``` ``` " Click="OnInsertCodeBlock" />
+                            <MenuItem Header="网址   [text](url)" Click="OnInsertLink" />
+                            <Separator/>
+                            <MenuItem Header="粘贴图片 Ctrl+V" Click="OnInsertImageFromMenu" />
+                        </ContextMenu>
+                    </TextBox.ContextMenu>
+                </TextBox>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

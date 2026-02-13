@@ -1,0 +1,187 @@
+<Window x:Class="FlashNote.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:vm="clr-namespace:FlashNote.ViewModels"
+        xmlns:helpers="clr-namespace:FlashNote.Helpers"
+        xmlns:converters="clr-namespace:FlashNote.Converters"
+        mc:Ignorable="d"
+        Title="FlashNote" 
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" ResizeMode="NoResize"
+        WindowState="Maximized" Opacity="0">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+        <converters:NotePreviewConverter x:Key="NotePreviewConverter"/>
+        <helpers:NoteTagConverter x:Key="NoteTagConverter"/>
+        <helpers:TagVisibilityConverter x:Key="TagVisibilityConverter"/>
+        <helpers:TagColorConverter x:Key="TagColorConverter"/>
+        
+        <Style x:Key="DateButtonStyle" TargetType="RadioButton">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryText}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Margin" Value="0,0,10,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Border" Background="{TemplateBinding Background}" CornerRadius="6" Padding="10,4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Border" Property="Background" Value="{DynamicResource HoverBackground}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource SelectedBorder}"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <!-- 移除 XAML 中的 DataContext，改由 App.xaml.cs 注入 -->
+    <!-- <Window.DataContext>
+        <vm:MainViewModel x:Name="ViewModel"/>
+    </Window.DataContext> -->
+
+
+    <Grid>
+        <Border x:Name="Dimmer" Background="#4C000000" MouseLeftButtonDown="OnBackgroundClicked"/>
+
+        <Border x:Name="MainCard"
+                Width="600" VerticalAlignment="Center" HorizontalAlignment="Center"
+                Background="{DynamicResource CardBackground}" CornerRadius="18"
+                RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform>
+                <ScaleTransform x:Name="CardScale" ScaleX="0.8" ScaleY="0.8"/>
+            </Border.RenderTransform>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="40" ShadowDepth="15" Opacity="0.3" Direction="270" Color="{DynamicResource ShadowColor}"/>
+            </Border.Effect>
+
+            <Grid Margin="25">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/> 
+                    <RowDefinition Height="Auto"/> 
+                    <RowDefinition Height="Auto"/> 
+                    <RowDefinition Height="Auto"/> 
+                    <RowDefinition Height="Auto"/> 
+                </Grid.RowDefinitions>
+
+                <!-- Pending Image Preview Removed for Multi-Image Support -->
+                <!-- <Border Grid.Row="0" ... /> -->
+
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="✨" FontSize="26" VerticalAlignment="Top" Margin="0,5,15,0" 
+                               Foreground="{DynamicResource PrimaryText}"/>
+                    
+                    <TextBox x:Name="InputBox" Grid.Column="1"
+                             Text="{Binding InputText, UpdateSourceTrigger=PropertyChanged}"
+                             FontSize="22" FontFamily="Microsoft YaHei UI"
+                             Background="Transparent" BorderThickness="0"
+                             VerticalContentAlignment="Center"
+                             AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="200"
+                             Foreground="{DynamicResource PrimaryText}"
+                             CaretBrush="#FFD700"
+                             VerticalScrollBarVisibility="Hidden"
+                             PreviewKeyDown="InputBox_PreviewKeyDown"/>
+                    
+                    <TextBlock Grid.Column="1" Text="What's on your mind..." 
+                               FontSize="22" Foreground="{DynamicResource SecondaryText}" 
+                               IsHitTestVisible="False" VerticalAlignment="Top" Margin="2,2,0,0">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=InputBox}" Value="">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+
+                <Grid Grid.Row="2" Margin="40,15,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Content="📅 今日" GroupName="DateGroup" 
+                                     Command="{Binding SetTodayCommand}"
+                                     Style="{StaticResource DateButtonStyle}"/>
+                        <RadioButton Content="📅 明日" GroupName="DateGroup" 
+                                     Command="{Binding SetTomorrowCommand}"
+                                     Style="{StaticResource DateButtonStyle}"/>
+                    </StackPanel>
+                    
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding SelectedDateText}" Foreground="{DynamicResource SecondaryText}" 
+                                   VerticalAlignment="Center" Margin="0,0,5,0" FontSize="12"/>
+                        <DatePicker SelectedDate="{Binding SelectedDate}" Width="24" BorderThickness="0">
+                            <DatePicker.Resources>
+                                <Style TargetType="DatePickerTextBox">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                </Style>
+                            </DatePicker.Resources>
+                        </DatePicker>
+                    </StackPanel>
+                </Grid>
+
+                <Border Grid.Row="3" Margin="0,15" BorderBrush="{DynamicResource SeparatorBrush}" BorderThickness="0,1,0,0"/>
+
+                <StackPanel Grid.Row="4">
+                    <TextBlock Text="TASKS" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SecondaryText}" Margin="0,0,0,8" Opacity="0.6"/>
+                    <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly" CanContentScroll="True">
+                        <ItemsControl ItemsSource="{Binding Notes}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="•" Foreground="{DynamicResource SecondaryText}" Margin="0,0,6,0" Opacity="0.5"/>
+                                        
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Content, Converter={StaticResource NotePreviewConverter}}" 
+                                                       TextTrimming="CharacterEllipsis" MaxWidth="430"
+                                                       Foreground="{DynamicResource SecondaryText}" FontSize="12" Opacity="0.8"/>
+                                            
+                                            <TextBlock Text="{Binding Content, Converter={StaticResource NoteTagConverter}}" 
+                                                       Foreground="{Binding Content, Converter={StaticResource TagColorConverter}, ConverterParameter={StaticResource NoteTagConverter}}" 
+                                                       FontSize="11" Margin="8,0,0,0" FontWeight="Bold"
+                                                       VerticalAlignment="Center"
+                                                       Visibility="{Binding Content, Converter={StaticResource TagVisibilityConverter}}"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    
+                    <TextBlock Text="Shift+Enter 换行，Enter 发送" 
+                               Foreground="{DynamicResource SecondaryText}" FontSize="10" 
+                               HorizontalAlignment="Right" Margin="0,10,0,0" Opacity="0.4"/>
+                </StackPanel>
+
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

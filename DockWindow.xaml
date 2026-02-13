@@ -1,0 +1,36 @@
+<Window x:Class="FlashNote.DockWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="FlashDock"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        MouseLeftButtonDown="OnMouseLeftButtonDown">
+
+    <Window.ContextMenu>
+        <ContextMenu>
+            <MenuItem Header="管理笔记" Click="OnManageClick"/>
+            <Separator/>
+            <MenuItem Header="退出程序" Click="OnExitClick"/>
+        </ContextMenu>
+    </Window.ContextMenu>
+
+    <Border x:Name="Body" Background="{DynamicResource CardBackground}" CornerRadius="20"
+            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+            Width="40" Height="40"
+            Cursor="Hand">
+        <Border.RenderTransform>
+            <ScaleTransform x:Name="BodyScale" ScaleX="1.0" ScaleY="1.0" CenterX="20" CenterY="20"/>
+        </Border.RenderTransform>
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.15" Color="{DynamicResource ShadowColor}"/>
+        </Border.Effect>
+        <Grid>
+            <Rectangle x:Name="Indicator" Fill="#FFD700" Width="4" Height="20" RadiusX="2" RadiusY="2" 
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+            
+            <TextBlock x:Name="IconText" Text="⚡" HorizontalAlignment="Center" VerticalAlignment="Center" 
+                       FontSize="18" Foreground="{DynamicResource PrimaryText}"/>
+        </Grid>
+    </Border>
+</Window>
