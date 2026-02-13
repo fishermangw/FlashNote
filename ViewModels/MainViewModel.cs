@@ -356,46 +356,51 @@ public class MainViewModel : ViewModelBase
 
         _isSubmitting = true;
 
-        string finalContent = InputText;
-        var tagRegex = new Regex(@"#[^\s]+");
-        var match = tagRegex.Match(finalContent);
-        
-        if (match.Success) _lastUsedTag = match.Value;
-        else if (!string.IsNullOrEmpty(_lastUsedTag)) finalContent = $"{_lastUsedTag} {finalContent}";
-
-        // 解析内容中的第一张图片作为封面图
-        string coverImage = string.Empty;
-        var imgMatch = Regex.Match(finalContent, @"!\[.*?\]\((.*?)\)");
-        if (imgMatch.Success)
+        try
         {
-            coverImage = imgMatch.Groups[1].Value;
+            string finalContent = InputText;
+            var tagRegex = new Regex(@"#[^\s]+");
+            var match = tagRegex.Match(finalContent);
+            
+            if (match.Success) _lastUsedTag = match.Value;
+            else if (!string.IsNullOrEmpty(_lastUsedTag)) finalContent = $"{_lastUsedTag} {finalContent}";
+
+            // 解析内容中的第一张图片作为封面图
+            string coverImage = string.Empty;
+            var imgMatch = Regex.Match(finalContent, @"!\[.*?\]\((.*?)\)");
+            if (imgMatch.Success)
+            {
+                coverImage = imgMatch.Groups[1].Value;
+            }
+
+            var newNote = new NoteModel
+            {
+                Content = finalContent,
+                ImageName = coverImage,
+                CreatedAt = DateTime.Now,
+                TargetDate = SelectedDate, 
+                Category = "全部"
+            };
+
+            // 1. 立即保存数据
+            await _dataService.AddNoteAsync(newNote);
+            
+            // 2. 立即触发关闭动画 (UI 消失)
+            RequestClose?.Invoke();
+
+            // 3. 【关键】等待动画播放完毕 (300ms) 再清空数据
+            await Task.Delay(300);
+            
+            // 4. 后台清空数据并刷新
+            InputText = "";
+            SelectedDate = null; 
+            
+            await RefreshDataAsync();
         }
-
-        var newNote = new NoteModel
+        finally
         {
-            Content = finalContent,
-            ImageName = coverImage,
-            CreatedAt = DateTime.Now,
-            TargetDate = SelectedDate, 
-            Category = "全部"
-        };
-
-        // 1. 立即保存数据
-        await _dataService.AddNoteAsync(newNote);
-        
-        // 2. 立即触发关闭动画 (UI 消失)
-        RequestClose?.Invoke();
-
-        // 3. 【关键】等待动画播放完毕 (300ms) 再清空数据
-        await Task.Delay(300);
-        
-        // 4. 后台清空数据并刷新
-        InputText = "";
-        SelectedDate = null; 
-        
-        await RefreshDataAsync();
-
-        _isSubmitting = false;
+            _isSubmitting = false;
+        }
     }
 
     private async Task DeleteAsync(object? parameter)
