@@ -1,0 +1,68 @@
+name: Package Windows release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check tag and run regression tests
+        run: |
+          version=$(dotnet msbuild FlashNote.csproj -getProperty:Version)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          dotnet run --project tests/FlashNote.Checks.csproj -c Release
+      - name: Publish self-contained app with bilingual documentation
+        run: |
+          name="FlashNote-$GITHUB_REF_NAME-win-x64"
+          folder="$RUNNER_TEMP/$name"
+          dotnet restore FlashNote.csproj -p:RuntimeIdentifier=win-x64 --locked-mode -p:SelfContained=true -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904
+          dotnet publish FlashNote.csproj -c Release -r win-x64 --no-restore --self-contained true -o "$folder" -p:DebugType=None -p:DebugSymbols=false -p:IncludeSourceRevisionInInformationalVersion=false
+          test -s "$folder/FlashNote.exe"
+          test -s "$folder/FlashNote.dll"
+          test -s "$folder/PresentationFramework.dll"
+          cp -r README.md README.en.md docs "$folder/"
+          cd "$RUNNER_TEMP"
+          test -z "$(find "$name" -type f \( -iname '*.pdb' -o -iname '*.token' -o -name config.json -o -name tags.json \) -print -quit)"
+          zip -qr "$name.zip" "$name"
+          unzip -tq "$name.zip"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-package
+          path: ${{ runner.temp }}/FlashNote-*-win-x64.zip*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  attach:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-package
+      - name: Attach only to an existing draft for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          zip="FlashNote-$GITHUB_REF_NAME-win-x64.zip"
+          sha256sum --check "$zip.sha256"
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release upload "$GITHUB_REF_NAME" "$zip" "$zip.sha256"

@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 464" width="1520" height="464" role="img" aria-labelledby="title desc">
+  <title id="title">FlashNote · Windows 桌面便签</title>
+  <desc id="desc">按 Shift 和空格随手记下待办。A folded paper note with a reminder and a short checklist.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".5">
+      <stop stop-color="#f0f8f2"/><stop offset="1" stop-color="#d9f1e6"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".2" y2="1">
+      <stop stop-color="#fff7bf"/><stop offset="1" stop-color="#ffe683"/>
+    </linearGradient>
+    <pattern id="dots" patternUnits="userSpaceOnUse" width="32" height="32">
+      <circle cx="5" cy="5" r="1.65" fill="#155c48" opacity=".14"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1520" height="464" rx="32"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)" font-family="Segoe UI, Open Sans, Arial, sans-serif" fill="#123e35">
+    <rect width="1520" height="464" fill="url(#bg)"/>
+    <path d="M747 0H1520V464H655Z" fill="url(#dots)"/>
+    <g transform="translate(80,87)">
+      <path fill="#0d7458" d="M0 24Q0 0 24 0H88Q112 0 112 24V78L78 112H24Q0 112 0 88Z"/>
+      <path fill="#69d8a6" d="M78 112V90Q78 78 90 78H112Z"/>
+      <path d="M60 20 27 62H49L43 93 82 46H58L69 20Z" fill="#fff4a5" stroke="#fff4a5" stroke-width="3" stroke-linejoin="round"/>
+    </g>
+    <text x="217" y="180" font-weight="700" font-size="103" letter-spacing="-5.5">FlashNote</text>
+    <text x="81" y="275" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="43" font-weight="bold" letter-spacing="3">随手记，贴桌面，到点提醒。</text>
+    <text x="83" y="330" font-size="32" fill="#356657" letter-spacing="-.4">Markdown sticky notes for Windows</text>
+    <g transform="translate(84,365)" font-size="23" font-weight="600" text-anchor="middle">
+      <rect x="0" y="4" width="92" height="43" rx="10" fill="#a6cabb"/>
+      <rect width="92" height="43" rx="10" fill="#fff" stroke="#a6cabb" stroke-width="2"/>
+      <text x="46" y="30">Shift</text>
+      <path d="M108 23h16m-8-8v16" fill="none" stroke="#356657" stroke-width="3" stroke-linecap="round"/>
+      <rect x="140" y="4" width="112" height="43" rx="10" fill="#a6cabb"/>
+      <rect x="140" width="112" height="43" rx="10" fill="#fff" stroke="#a6cabb" stroke-width="2"/>
+      <text x="196" y="30">Space</text>
+    </g>
+    <g fill="none" stroke="#138567" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M697 315C789 367 843 260 793 251C742 243 788 341 908 254"/>
+      <path d="m872 250 40 1-12 38"/>
+    </g>
+    <g transform="rotate(10 1168 228)">
+      <rect x="1012" y="66" width="383" height="336" rx="15" fill="#18493d" opacity=".08"/>
+      <rect x="1002" y="55" width="383" height="336" rx="15" fill="#69cfaa"/>
+      <path d="M1358 95v246" stroke="#36a583" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <g transform="rotate(-7 1134 237)">
+      <path d="M977 82H1329Q1347 82 1347 100V347L1280 414H977Q959 414 959 396V100Q959 82 977 82Z" fill="#193d31" opacity=".12"/>
+      <path d="M971 69H1323Q1341 69 1341 87V334L1274 401H971Q953 401 953 383V87Q953 69 971 69Z" fill="url(#paper)"/>
+      <path d="M1341 334H1290Q1274 334 1274 350V401Z" fill="#e8b743"/>
+      <g transform="rotate(4 1142 65)">
+        <path d="M1066 42H1221L1216 51 1222 61 1216 72 1222 87H1065L1070 76 1065 66 1071 55Z" fill="#fdfcf1" opacity=".77"/>
+      </g>
+      <g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" fill="#293c32">
+        <text x="992" y="159" font-weight="bold" font-size="41" letter-spacing="2">明天下午三点</text>
+        <path d="M993 176Q1102 169 1241 177" stroke="#f0b53c" stroke-width="7" fill="none" stroke-linecap="round"/>
+        <g fill="none" stroke="#225d4c" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="995" y="211" width="26" height="26" rx="5"/>
+          <rect x="995" y="266" width="26" height="26" rx="5"/>
+          <path d="m1001 221 9 9 18-23" stroke-width="5"/>
+        </g>
+        <text x="1043" y="237" font-size="29" fill="#6f7250">整理演示稿</text>
+        <path d="M1037 226H1194" stroke="#6f7250" stroke-width="3" stroke-linecap="round"/>
+        <text x="1043" y="292" font-size="29">和团队过一遍</text>
+        <text x="994" y="360" font-size="25" font-weight="700" fill="#266956">#设计评审</text>
+      </g>
+    </g>
+    <g transform="translate(1237 286)">
+      <rect x="1" y="8" width="216" height="87" rx="43.5" fill="#154237" opacity=".14"/>
+      <rect width="216" height="87" rx="43.5" fill="#123e35"/>
+      <g stroke="#fff3a0" fill="none" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M30 53Q36 48 36 38A15 15 0 0 1 66 38Q66 48 72 53ZM46 62Q51 69 56 62M51 22V18"/>
+      </g>
+      <text x="89" y="57" fill="#fff" font-size="39" font-weight="bold" letter-spacing="-.7">15:00</text>
+    </g>
+    <g fill="#118461">
+      <path d="M901 62Q904 96 934 99Q903 102 900 135Q896 103 867 99Q897 95 901 62Z"/>
+      <path d="M844 115Q846 134 864 137Q846 139 844 160Q841 139 824 137Q841 134 844 115Z"/>
+    </g>
+    <path d="m1394 223 28-22m-17 48 40-4m-70-42 9-28" fill="none" stroke="#158562" stroke-linecap="round" stroke-width="7"/>
+  </g>
+</svg>
