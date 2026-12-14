@@ -10,38 +10,95 @@ public class NoteModel : INotifyPropertyChanged
     private string _content = string.Empty;
     private bool _isPinned;
     private string _imageName = string.Empty;
-    private string _category = "全部"; 
+    private string _linkedFolderPath = string.Empty;
+    private string _category = "全部";
     private bool _isDone;
-    private DateTime? _targetDate; // 新增：目标日期
+    private DateTime? _targetDate;
+    private DateTime _updatedAt = DateTime.Now;
+    private int _version = 1;
+    private string _deviceId = Environment.MachineName;
+    private bool _isDeleted;
+    private int _schemaVersion = 2;
 
     public string Id { get; set; } = Guid.NewGuid().ToString();
-    
-    public string Content 
-    { 
+
+    public string Content
+    {
         get => _content;
         set { _content = value; OnPropertyChanged(); }
     }
-    
+
     public string ImageName
     {
         get => _imageName;
-        set { _imageName = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasImage)); OnPropertyChanged(nameof(FullPath)); }
+        set
+        {
+            _imageName = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasImage));
+            OnPropertyChanged(nameof(FullPath));
+        }
+    }
+
+    public string LinkedFolderPath
+    {
+        get => _linkedFolderPath;
+        set
+        {
+            _linkedFolderPath = value ?? string.Empty;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasLinkedFolder));
+        }
     }
 
     public bool HasImage => !string.IsNullOrEmpty(ImageName);
+    public bool HasLinkedFolder => !string.IsNullOrWhiteSpace(LinkedFolderPath);
     public string? FullPath => ImageService.GetFullPath(ImageName);
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
-    
-    // 新增：目标/待办日期
+
     public DateTime? TargetDate
     {
         get => _targetDate;
         set { _targetDate = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsOverdue)); }
     }
-    
-    public bool IsPinned 
-    { 
+
+    public DateTime UpdatedAt
+    {
+        get => _updatedAt;
+        set { _updatedAt = value; OnPropertyChanged(); }
+    }
+
+    public int Version
+    {
+        get => _version;
+        set { _version = value; OnPropertyChanged(); }
+    }
+
+    public string DeviceId
+    {
+        get => _deviceId;
+        set
+        {
+            _deviceId = string.IsNullOrWhiteSpace(value) ? Environment.MachineName : value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool IsDeleted
+    {
+        get => _isDeleted;
+        set { _isDeleted = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsOverdue)); }
+    }
+
+    public int SchemaVersion
+    {
+        get => _schemaVersion;
+        set { _schemaVersion = value <= 0 ? 1 : value; OnPropertyChanged(); }
+    }
+
+    public bool IsPinned
+    {
         get => _isPinned;
         set { _isPinned = value; OnPropertyChanged(); }
     }
@@ -57,11 +114,13 @@ public class NoteModel : INotifyPropertyChanged
         get => _isDone;
         set { _isDone = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsOverdue)); }
     }
-    
-    // 计算属性：是否逾期（有目标日期、未完成、且目标日期早于今天）
-    public bool IsOverdue => TargetDate.HasValue && !IsDone && TargetDate.Value.Date < DateTime.Today;
+
+    public bool IsOverdue => TargetDate.HasValue && !IsDone && !IsDeleted && TargetDate.Value.Date < DateTime.Today;
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    protected void OnPropertyChanged([CallerMemberName] string? name = null) => 
+
+    protected void OnPropertyChanged([CallerMemberName] string? name = null)
+    {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
 }

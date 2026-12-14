@@ -38,13 +38,19 @@
                 <Border CornerRadius="8,8,0,0" Background="{DynamicResource HeaderBackground}"/>
                 <Rectangle Width="30" Height="4" Fill="{DynamicResource DecorateBar}" RadiusX="2" RadiusY="2" 
                            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,5" Opacity="0.5"/>
+                <Ellipse Width="8" Height="8"
+                         Fill="{Binding DockLampBrush}"
+                         HorizontalAlignment="Left"
+                         VerticalAlignment="Center"
+                         Margin="8,0,0,0"
+                         Visibility="{Binding ShowDockLamp, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                 
                 <!-- 标题 (第一行内容) -->
                 <TextBlock Text="{Binding NoteTitle}" HorizontalAlignment="Center" VerticalAlignment="Center"
                            Foreground="{DynamicResource SecondaryText}" FontSize="12"
                            TextTrimming="CharacterEllipsis" MaxWidth="150" IsHitTestVisible="False"/>
 
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="8,0,0,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" Margin="20,0,0,0">
                     <!-- Mode Toggle Button (Obsidian style) -->
                     <Button x:Name="ModeToggleBtn" Click="OnToggleModeClick"
                             Background="Transparent" BorderThickness="0"
@@ -135,7 +141,7 @@
                             <Separator/>
                             <MenuItem Header="引用   > " Click="OnInsertQuote" />
                             <MenuItem Header="代码块  ``` ``` " Click="OnInsertCodeBlock" />
-                            <MenuItem Header="网址   [text](url)" Click="OnInsertLink" />
+                            <MenuItem Header="链接   [text](url)" Click="OnInsertLink" />
                             <Separator/>
                             <MenuItem Header="粘贴图片 Ctrl+V" Click="OnInsertImageFromMenu" />
                         </ContextMenu>

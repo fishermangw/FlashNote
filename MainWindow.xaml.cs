@@ -2,6 +2,7 @@ using System;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using FlashNote.ViewModels;
 
 namespace FlashNote;
@@ -33,12 +34,22 @@ public partial class MainWindow : Window
             if (this.IsVisible)
             {
                 this.Opacity = 0;
-                // 激活输入框
-                InputBox.Focus(); 
+                this.Activate();
+                FocusInput();
                 // 播放进场动画
                 PerformFadeIn();
             }
         };
+    }
+
+    public void FocusInput()
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            InputBox.Focus();
+            Keyboard.Focus(InputBox);
+            InputBox.CaretIndex = InputBox.Text?.Length ?? 0;
+        }), DispatcherPriority.Input);
     }
 
     private void PerformFadeIn()

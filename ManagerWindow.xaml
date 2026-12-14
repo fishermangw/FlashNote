@@ -104,7 +104,7 @@
                                        Foreground="{DynamicResource PrimaryText}" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding Notes.Count, StringFormat=' ({0})'}" 
                                        Foreground="{DynamicResource SecondaryText}" VerticalAlignment="Center" Margin="5,0"/>
-                            <TextBlock Text="▼" FontSize="10" Foreground="{DynamicResource SecondaryText}" 
+                            <TextBlock Text="▾" FontSize="10" Foreground="{DynamicResource SecondaryText}"
                                        VerticalAlignment="Center" Margin="5,0,0,0"/>
                         </StackPanel>
                     </Button>
@@ -118,52 +118,80 @@
                                 <DropShadowEffect BlurRadius="15" ShadowDepth="3" Opacity="0.2"/>
                             </Border.Effect>
                             <StackPanel MinWidth="200">
-                                <!-- 笔记库列表 -->
+                                <!-- 笔记库列表-->
                                 <ItemsControl x:Name="LibrariesList">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button Click="OnSwitchLibraryClick" Tag="{Binding Id}"
-                                                    Background="Transparent" BorderThickness="0" 
-                                                    HorizontalContentAlignment="Stretch" Padding="10,8"
-                                                    Cursor="Hand">
-                                                <Button.Style>
-                                                    <Style TargetType="Button">
-                                                        <Setter Property="Background" Value="Transparent"/>
-                                                        <Setter Property="Template">
-                                                            <Setter.Value>
-                                                                <ControlTemplate TargetType="Button">
-                                                                    <Border Background="{TemplateBinding Background}" 
-                                                                            CornerRadius="4" Padding="{TemplateBinding Padding}">
-                                                                        <ContentPresenter/>
-                                                                    </Border>
-                                                                </ControlTemplate>
-                                                            </Setter.Value>
-                                                        </Setter>
-                                                        <Style.Triggers>
-                                                            <Trigger Property="IsMouseOver" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource HoverBackground}"/>
-                                                            </Trigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Name}" Foreground="{DynamicResource PrimaryText}"/>
-                                                    <TextBlock Grid.Column="1" Text="✓" Foreground="{DynamicResource AccentColor}"
-                                                               x:Name="CheckMark" Visibility="Collapsed" Margin="10,0,0,0"/>
-                                                </Grid>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+    <ItemsControl.ItemTemplate>
+        <DataTemplate>
+            <Grid Margin="0,2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <Button Grid.Column="0"
+                        Click="OnSwitchLibraryClick"
+                        Tag="{Binding Id}"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        HorizontalContentAlignment="Stretch"
+                        Padding="10,8"
+                        Cursor="Hand">
+                    <Button.Style>
+                        <Style TargetType="Button">
+                            <Setter Property="Background" Value="Transparent"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}"
+                                                CornerRadius="4"
+                                                Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter/>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource HoverBackground}"/>
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource PrimaryText}"/>
+                        <TextBlock Grid.Column="1"
+                                   Text="✓"
+                                   Foreground="{DynamicResource SelectedBorder}"
+                                   Margin="10,0,0,0"
+                                   Visibility="{Binding IsCurrent, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Column="1"
+                        Click="OnDeleteLibraryClick"
+                        Tag="{Binding Id}"
+                        ToolTip="删除笔记库（仅移除配置，不删除文件）"
+                        Margin="4,0,0,0"
+                        Padding="8,8"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Cursor="Hand"
+                        Visibility="{Binding CanDelete, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock Text="🗑" Foreground="{DynamicResource SecondaryText}" FontSize="12"/>
+                </Button>
+            </Grid>
+        </DataTemplate>
+    </ItemsControl.ItemTemplate>
+</ItemsControl>
                                 
-                                <!-- 分隔线 -->
+                                <!-- 分隔线-->
                                 <Border Height="1" Background="{DynamicResource BorderColor}" Margin="5,5"/>
                                 
-                                <!-- 新建笔记库按钮 -->
+                                <!-- 新建笔记库按钮-->
                                 <Button Click="OnNewLibraryClick" Background="Transparent" 
                                         BorderThickness="0" HorizontalContentAlignment="Left" 
                                         Padding="10,8" Cursor="Hand">
@@ -192,13 +220,45 @@
                                         <TextBlock Text="新建笔记库" Foreground="{DynamicResource PrimaryText}"/>
                                     </StackPanel>
                                 </Button>
+
+                                <Button Click="OnOpenSettingsClick"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        HorizontalContentAlignment="Left"
+                                        Padding="10,8"
+                                        Cursor="Hand">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border Background="{TemplateBinding Background}"
+                                                                CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                                            <ContentPresenter/>
+                                                        </Border>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Style.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource HoverBackground}"/>
+                                                </Trigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="⚙" Foreground="{DynamicResource SecondaryText}" Margin="0,0,8,0"/>
+                                        <TextBlock Text="设置" Foreground="{DynamicResource PrimaryText}"/>
+                                    </StackPanel>
+                                </Button>
                             </StackPanel>
                         </Border>
                     </Popup>
                     
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button x:Name="ThemeButton" Content="🌙" Click="OnToggleThemeClick"
-                                Style="{StaticResource IconButtonStyle}" FontSize="12" ToolTip="切换模式"/>
+                        <Button x:Name="ThemeButton" Content="BW" Click="OnToggleThemeClick"
+                                Style="{StaticResource IconButtonStyle}" FontSize="10" ToolTip="切换主题"/>
                         <Button Content="✕" Click="OnCloseClicked" 
                                 Style="{StaticResource IconButtonStyle}" FontSize="14" Margin="5,0,0,0"/>
                     </StackPanel>
@@ -213,7 +273,7 @@
                 
                 <Border Grid.Column="0" Background="{DynamicResource HoverBackground}" CornerRadius="6" Padding="8,4">
                     <Grid>
-                        <TextBlock Text="🔍 搜索..." Foreground="{DynamicResource SecondaryText}" IsHitTestVisible="False" VerticalAlignment="Center">
+                        <TextBlock Text="⌕ 搜索..." Foreground="{DynamicResource SecondaryText}" IsHitTestVisible="False" VerticalAlignment="Center">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed"/>
@@ -233,19 +293,9 @@
                 </Border>
                 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0">
-                    <!-- Font Size Controls -->
-                    <Button ToolTip="加大字号" Command="{Binding IncreaseFontSizeCommand}"
-                            Background="Transparent" BorderThickness="0" Cursor="Hand" Padding="4">
-                        <TextBlock Text="A+" FontSize="14" Foreground="{DynamicResource SecondaryText}"/>
-                    </Button>
-                    <Button ToolTip="减小字号" Command="{Binding DecreaseFontSizeCommand}"
-                            Background="Transparent" BorderThickness="0" Cursor="Hand" Padding="4">
-                        <TextBlock Text="A-" FontSize="12" Foreground="{DynamicResource SecondaryText}"/>
-                    </Button>
-                    
                     <!-- New Note Button -->
-                    <Button ToolTip="新建便签" Command="{Binding AddNewNoteCommand}"
-                            Background="{DynamicResource HoverBackground}" 
+                    <Button ToolTip="新建便签" Click="OnCreateQuickNoteClick"
+                            Background="{DynamicResource HoverBackground}"
                             BorderThickness="0" Cursor="Hand" Padding="8,4" Margin="4,0">
                         <TextBlock Text="➕" FontSize="12" Foreground="{DynamicResource PrimaryText}"/>
                         <Button.Resources>
@@ -260,7 +310,7 @@
                             Click="OnSortModeClick" ToolTip="切换排序方式"
                             Background="{DynamicResource HoverBackground}" 
                             BorderThickness="0" Cursor="Hand">
-                        <TextBlock x:Name="SortModeIcon" Text="📌" FontSize="14"/>
+                        <TextBlock x:Name="SortModeIcon" Text="▲" FontSize="14"/>
                         <Button.Resources>
                             <Style TargetType="Border">
                                 <Setter Property="CornerRadius" Value="4"/>
@@ -313,8 +363,63 @@
                             
                             <Grid.ContextMenu>
                                 <ContextMenu>
+                                    <MenuItem Header="归档"
+                                              Command="{Binding PlacementTarget.Tag.MarkAsDoneCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDone}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <MenuItem Header="取消归档"
+                                              Command="{Binding PlacementTarget.Tag.MarkAsUndoneCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                              CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDone}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <Separator/>
                                     <MenuItem Header="置顶" Command="{Binding PlacementTarget.Tag.TogglePinCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
                                     <MenuItem Header="复制" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
+                                    <MenuItem Header="关联文件夹" Command="{Binding PlacementTarget.Tag.AddFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
+                                    <MenuItem Header="打开文件夹" Command="{Binding PlacementTarget.Tag.OpenFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasLinkedFolder}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <MenuItem Header="清除文件夹关联" Command="{Binding PlacementTarget.Tag.ClearFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding HasLinkedFolder}" Value="False">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <Separator/>
                                     <MenuItem Header="删除" Command="{Binding PlacementTarget.Tag.DeleteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
                                 </ContextMenu>
                             </Grid.ContextMenu>
@@ -329,13 +434,7 @@
                             <Border Grid.Column="0" CornerRadius="2" Margin="0,2"
                                     Background="{Binding Content, Converter={StaticResource TagColorConverter}}"/>
                             
-                            <Grid Grid.Column="1" Background="Transparent" Margin="10,0,0,0">
-                                <Grid.InputBindings>
-                                    <MouseBinding Gesture="LeftDoubleClick" 
-                                                  Command="{Binding DataContext.StartEditCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                  CommandParameter="{Binding}"/>
-                                </Grid.InputBindings>
-                                
+                            <Grid Grid.Column="1" Background="Transparent" Margin="10,0,0,0" MouseLeftButtonDown="OnNoteContentMouseLeftButtonDown">
                                 <StackPanel VerticalAlignment="Center" x:Name="ContentPanel">
                                     <DockPanel>
                                         <TextBlock Text="📌" FontSize="10" Margin="0,0,5,0" Visibility="{Binding IsPinned, Converter={StaticResource BooleanToVisibilityConverter}}"/>
@@ -381,17 +480,21 @@
                                                        Foreground="{Binding Content, Converter={StaticResource TagColorConverter}, ConverterParameter=Text}" 
                                                        FontSize="10" FontWeight="Bold"/>
                                         </Border>
+                                        <Button Content="📁"
+                                                Margin="6,0,0,0"
+                                                Padding="2,0"
+                                                FontSize="12"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Cursor="Hand"
+                                                Click="OnOpenLinkedFolderClick"
+                                                Visibility="{Binding HasLinkedFolder, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Grid>
                             
-                            <Border Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0" Background="Transparent" Cursor="Hand">
-                                <Border.InputBindings>
-                                    <MouseBinding Gesture="LeftClick" 
-                                                  Command="{Binding DataContext.FilterByDateCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                  CommandParameter="{Binding TargetDate}"/>
-                                </Border.InputBindings>
-                                
+                            <Border Grid.Column="2" VerticalAlignment="Center" Margin="10,0,0,0" Background="Transparent" Cursor="Hand"
+                                    MouseLeftButtonUp="OnDateFilterClick">
                                 <Grid>
                                     <TextBlock Text="{Binding TargetDate, Converter={StaticResource DateStatusConverter}}"
                                                FontSize="24" FontWeight="Normal" 

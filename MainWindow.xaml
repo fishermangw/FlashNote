@@ -86,7 +86,7 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="✨" FontSize="26" VerticalAlignment="Top" Margin="0,5,15,0" 
+                    <TextBlock Text="✓" FontSize="26" VerticalAlignment="Top" Margin="0,5,15,0"
                                Foreground="{DynamicResource PrimaryText}"/>
                     
                     <TextBox x:Name="InputBox" Grid.Column="1"
@@ -123,10 +123,10 @@
                     </Grid.ColumnDefinitions>
                     
                     <StackPanel Orientation="Horizontal">
-                        <RadioButton Content="📅 今日" GroupName="DateGroup" 
+                        <RadioButton Content="☼ 今天" GroupName="DateGroup"
                                      Command="{Binding SetTodayCommand}"
                                      Style="{StaticResource DateButtonStyle}"/>
-                        <RadioButton Content="📅 明日" GroupName="DateGroup" 
+                        <RadioButton Content="☽ 明天" GroupName="DateGroup"
                                      Command="{Binding SetTomorrowCommand}"
                                      Style="{StaticResource DateButtonStyle}"/>
                     </StackPanel>

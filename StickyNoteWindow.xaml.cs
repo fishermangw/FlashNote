@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media.Animation;
+using System.Windows.Media;
 using System.Windows.Documents;
 using FlashNote.Models;
 using FlashNote.Services;
@@ -17,6 +18,7 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
     private bool _isEditing = false; // 默认阅读模式
     private Action? _onClosedCallback; // 关闭时通知主界面刷新
     private string _renderText = string.Empty;
+    private System.Windows.Media.Brush _dockLampBrush = new SolidColorBrush(Colors.Transparent);
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
@@ -28,6 +30,12 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
             _isEditing = value; 
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEditing))); 
             PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsNotEditing))); 
+
+            if (_isDocked)
+            {
+                AnimateHeight(_isEditing ? _restoredHeight : DockHeight);
+            }
+
             UpdateToggleButton();
         }
     }
@@ -39,6 +47,18 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
         get => _renderText;
         set { _renderText = value; PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(RenderText))); }
     }
+
+    public System.Windows.Media.Brush DockLampBrush
+    {
+        get => _dockLampBrush;
+        set
+        {
+            _dockLampBrush = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DockLampBrush)));
+        }
+    }
+
+    public bool ShowDockLamp => _isDocked;
 
     public string NoteTitle
     {
@@ -80,16 +100,22 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
         
         UpgradeLegacyImage(); // 升级旧版图片数据到 Markdown
         UpdateRenderText();
+        UpdateDockLamp();
         UpdateToggleButton();
         
         // 监听 Model 外部变化
-        _note.PropertyChanged += (s, e) => 
+        _note.PropertyChanged += (s, e) =>
         {
-            if (e.PropertyName == nameof(NoteModel.Content)) 
+            if (e.PropertyName == nameof(NoteModel.Content))
             {
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NoteContent)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NoteTitle)));
                 UpdateRenderText();
+            }
+
+            if (e.PropertyName == nameof(NoteModel.TargetDate) || e.PropertyName == nameof(NoteModel.IsDone))
+            {
+                UpdateDockLamp();
             }
         };
 
@@ -157,12 +183,15 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
             if (!_isDragging) this.Top = -WindowMargin;
             
             AnimateDimensions(DockWidth, DockHeight);
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
+            UpdateDockLamp();
         }
         else if (top > (DockHeight - WindowMargin) + 5 && _isDocked)
         {
             _isDocked = false;
             // Undock: Keep the DockWidth (300), restore Height
             AnimateHeight(_restoredHeight);
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
         }
     }
 
@@ -202,6 +231,8 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
                      if (this.Width > 200 && Math.Abs(this.Width - DockWidth) > 1) _restoredWidth = this.Width;
 
                      AnimateDimensions(DockWidth, DockHeight);
+                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
+                     UpdateDockLamp();
                 }
             }
             else
@@ -212,6 +243,7 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
                     _isDocked = false;
                     // Undock: Keep DockWidth (300) to prevent flicker, Restore Height
                     AnimateHeight(_restoredHeight);
+                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
                 }
             }
 
@@ -243,7 +275,7 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
 
     private void OnWindowMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
     {
-        if (_isDocked)
+        if (_isDocked && !IsEditing)
         {
             // Collapse (Height ONLY)
             AnimateHeight(DockHeight);
@@ -268,6 +300,35 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
         var anim = new DoubleAnimation(targetHeight, duration) { EasingFunction = ease };
         this.BeginAnimation(Window.HeightProperty, anim);
+    }
+
+    private void UpdateDockLamp()
+    {
+        if (!_note.TargetDate.HasValue || _note.IsDone)
+        {
+            DockLampBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#66C18C"));
+            return;
+        }
+
+        var target = _note.TargetDate.Value.Date;
+        var today = DateTime.Today;
+
+        if (target < today)
+        {
+            DockLampBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#EF6A6A"));
+        }
+        else if (target == today)
+        {
+            DockLampBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#F2C94C"));
+        }
+        else if (target == today.AddDays(1))
+        {
+            DockLampBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#5DADEC"));
+        }
+        else
+        {
+            DockLampBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#66C18C"));
+        }
     }
 
 
@@ -439,8 +500,7 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
     {
         if (ModeToggleBtn != null)
         {
-            // ✏️ = 当前编辑模式（点击切换到阅读）; 📖 = 当前阅读模式（点击切换到编辑）
-            ModeToggleBtn.Content = _isEditing ? "✏️" : "📖";
+            ModeToggleBtn.Content = _isEditing ? "☷" : "✎";
             ModeToggleBtn.ToolTip = _isEditing ? "切换到阅读模式" : "切换到编辑模式";
         }
     }

@@ -29,7 +29,7 @@
             <Rectangle x:Name="Indicator" Fill="#FFD700" Width="4" Height="20" RadiusX="2" RadiusY="2" 
                        HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
             
-            <TextBlock x:Name="IconText" Text="⚡" HorizontalAlignment="Center" VerticalAlignment="Center" 
+            <TextBlock x:Name="IconText" Text="✦" HorizontalAlignment="Center" VerticalAlignment="Center"
                        FontSize="18" Foreground="{DynamicResource PrimaryText}"/>
         </Grid>
     </Border>

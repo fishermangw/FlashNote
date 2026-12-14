@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -258,6 +259,49 @@ public partial class DockWindow : Window
             };
         }
         target.BeginAnimation(property, anim);
+    }
+
+    public void UpdateStatusDistribution(int overdue, int today, int tomorrow, int other)
+    {
+        int total = Math.Max(0, overdue) + Math.Max(0, today) + Math.Max(0, tomorrow) + Math.Max(0, other);
+        if (total == 0)
+        {
+            Body.Background = (Brush)TryFindResource("CardBackground");
+            return;
+        }
+
+        var stops = new GradientStopCollection();
+        double cursor = 0;
+
+        void AddSegment(System.Windows.Media.Color baseColor, int count)
+        {
+            if (count <= 0) return;
+            double start = cursor;
+            cursor += (double)count / total;
+            var soft = SoftenColor(baseColor, 0.68);
+            stops.Add(new GradientStop(soft, start));
+            stops.Add(new GradientStop(soft, cursor));
+        }
+
+        AddSegment((System.Windows.Media.Color)ColorConverter.ConvertFromString("#EF6A6A"), overdue);
+        AddSegment((System.Windows.Media.Color)ColorConverter.ConvertFromString("#F2C94C"), today);
+        AddSegment((System.Windows.Media.Color)ColorConverter.ConvertFromString("#5DADEC"), tomorrow);
+        AddSegment((System.Windows.Media.Color)ColorConverter.ConvertFromString("#66C18C"), other);
+
+        if (stops.Count == 0)
+        {
+            Body.Background = (Brush)TryFindResource("CardBackground");
+            return;
+        }
+
+        Body.Background = new LinearGradientBrush(stops, new Point(0, 0), new Point(1, 1));
+    }
+
+    private static System.Windows.Media.Color SoftenColor(System.Windows.Media.Color color, double amount)
+    {
+        amount = Math.Clamp(amount, 0, 1);
+        byte Blend(byte v) => (byte)(v + (255 - v) * amount);
+        return System.Windows.Media.Color.FromArgb(220, Blend(color.R), Blend(color.G), Blend(color.B));
     }
 }
 

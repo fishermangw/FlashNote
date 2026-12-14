@@ -7,34 +7,28 @@ using FlashNote.Models;
 
 namespace FlashNote.Services;
 
-/// <summary>
-/// 配置服务 - 管理应用配置和笔记库列表
-/// </summary>
 public class ConfigService
 {
+    private const int CurrentConfigSchemaVersion = 2;
     private readonly string _configPath;
     private readonly string _configBackupPath;
     private AppConfig _config;
 
     public ConfigService()
     {
-        // 配置文件路径：%AppData%/FlashNote/config.json
         var appDataPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "FlashNote"
         );
-        
+
         Directory.CreateDirectory(appDataPath);
-        
+
         _configPath = Path.Combine(appDataPath, "config.json");
         _configBackupPath = _configPath + ".bak";
-        
+
         _config = new AppConfig();
     }
 
-    /// <summary>
-    /// 当前激活的笔记库ID
-    /// </summary>
     public string CurrentLibraryId
     {
         get => _config.CurrentLibraryId;
@@ -45,46 +39,86 @@ public class ConfigService
         }
     }
 
-    /// <summary>
-    /// 所有笔记库列表
-    /// </summary>
     public List<LibraryInfo> Libraries => _config.Libraries;
 
-    /// <summary>
-    /// 获取当前笔记库信息
-    /// </summary>
+    public double NoteFontSize
+    {
+        get => _config.NoteFontSize <= 0 ? 13.0 : _config.NoteFontSize;
+        set => _config.NoteFontSize = value;
+    }
+
+    public string Language
+    {
+        get => string.IsNullOrWhiteSpace(_config.Language) ? "zh-CN" : _config.Language;
+        set => _config.Language = string.IsNullOrWhiteSpace(value) ? "zh-CN" : value.Trim();
+    }
+
+    public string ThemeId
+    {
+        get => string.IsNullOrWhiteSpace(_config.ThemeId) ? "default" : _config.ThemeId;
+        set => _config.ThemeId = string.IsNullOrWhiteSpace(value) ? "default" : value.Trim();
+    }
+
+    public bool SyncEnabled
+    {
+        get => _config.SyncEnabled;
+        set => _config.SyncEnabled = value;
+    }
+
+    public bool AutoSync
+    {
+        get => _config.AutoSync;
+        set => _config.AutoSync = value;
+    }
+
+    public string SyncRepositoryUrl
+    {
+        get => _config.SyncRepositoryUrl?.Trim() ?? string.Empty;
+        set => _config.SyncRepositoryUrl = value?.Trim() ?? string.Empty;
+    }
+
+    public string SyncRepositoryName
+    {
+        get => string.IsNullOrWhiteSpace(_config.SyncRepositoryName) ? "flash-note" : _config.SyncRepositoryName;
+        set => _config.SyncRepositoryName = string.IsNullOrWhiteSpace(value) ? "flash-note" : value.Trim();
+    }
+
+    public string SyncBranch
+    {
+        get => string.IsNullOrWhiteSpace(_config.SyncBranch) ? "master" : _config.SyncBranch;
+        set => _config.SyncBranch = string.IsNullOrWhiteSpace(value) ? "master" : value.Trim();
+    }
+
+    public string DeviceId
+    {
+        get => string.IsNullOrWhiteSpace(_config.DeviceId) ? Environment.MachineName : _config.DeviceId;
+        set => _config.DeviceId = string.IsNullOrWhiteSpace(value) ? Environment.MachineName : value.Trim();
+    }
+
+    public AccountConfig Account => _config.Account;
+
+    public string ConfigDirectory => Path.GetDirectoryName(_configPath) ?? string.Empty;
+
     public LibraryInfo? GetCurrentLibrary()
     {
         return _config.Libraries.FirstOrDefault(l => l.Id == _config.CurrentLibraryId);
     }
 
-    /// <summary>
-    /// 根据ID获取笔记库信息
-    /// </summary>
     public LibraryInfo? GetLibrary(string libraryId)
     {
         return _config.Libraries.FirstOrDefault(l => l.Id == libraryId);
     }
 
-    /// <summary>
-    /// 添加笔记库
-    /// </summary>
     public void AddLibrary(LibraryInfo library)
     {
         _config.Libraries.Add(library);
     }
 
-    /// <summary>
-    /// 移除笔记库
-    /// </summary>
     public void RemoveLibrary(string libraryId)
     {
         _config.Libraries.RemoveAll(l => l.Id == libraryId);
     }
 
-    /// <summary>
-    /// 更新笔记库的最后使用时间
-    /// </summary>
     private void UpdateLastUsed(string libraryId)
     {
         var library = GetLibrary(libraryId);
@@ -94,9 +128,6 @@ public class ConfigService
         }
     }
 
-    /// <summary>
-    /// 加载配置文件
-    /// </summary>
     public void LoadConfig()
     {
         try
@@ -105,59 +136,50 @@ public class ConfigService
             {
                 var json = File.ReadAllText(_configPath);
                 _config = JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
+                EnsureDefaults();
             }
             else
             {
-                // 首次启动，创建默认配置
                 CreateDefaultConfig();
             }
         }
         catch (Exception ex)
         {
-            // 尝试从备份恢复
             if (TryRestoreFromBackup())
             {
                 return;
             }
-            
-            // 备份也失败，创建默认配置
-            Console.WriteLine($"配置加载失败: {ex.Message}，创建默认配置");
+
+            Console.WriteLine($"Config load failed: {ex.Message}, create default config.");
             CreateDefaultConfig();
         }
     }
 
-    /// <summary>
-    /// 保存配置文件（原子写入）
-    /// </summary>
     public void SaveConfig()
     {
         try
         {
-            // 备份现有配置
+            EnsureDefaults();
+
             if (File.Exists(_configPath))
             {
                 File.Copy(_configPath, _configBackupPath, overwrite: true);
             }
 
-            // 原子写入：先写临时文件
             var tempPath = _configPath + ".tmp";
             var options = new JsonSerializerOptions { WriteIndented = true };
             var json = JsonSerializer.Serialize(_config, options);
             File.WriteAllText(tempPath, json);
 
-            // 成功后重命名
             File.Move(tempPath, _configPath, overwrite: true);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"配置保存失败: {ex.Message}");
+            Console.WriteLine($"Config save failed: {ex.Message}");
             throw;
         }
     }
 
-    /// <summary>
-    /// 尝试从备份恢复配置
-    /// </summary>
     private bool TryRestoreFromBackup()
     {
         try
@@ -166,23 +188,21 @@ public class ConfigService
             {
                 var json = File.ReadAllText(_configBackupPath);
                 _config = JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
-                Console.WriteLine("已从备份恢复配置");
+                EnsureDefaults();
+                Console.WriteLine("Config restored from backup.");
                 return true;
             }
         }
         catch
         {
-            // 备份也损坏
+            // ignored
         }
+
         return false;
     }
 
-    /// <summary>
-    /// 创建默认配置
-    /// </summary>
     private void CreateDefaultConfig()
     {
-        // 创建默认笔记库
         var defaultPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "FlashNote"
@@ -202,12 +222,50 @@ public class ConfigService
             CurrentLibraryId = defaultLibrary.Id,
             Libraries = new List<LibraryInfo> { defaultLibrary }
         };
+        EnsureDefaults();
 
-        // 创建默认笔记库目录
         Directory.CreateDirectory(defaultPath);
         Directory.CreateDirectory(Path.Combine(defaultPath, "images"));
 
-        // 保存配置
         SaveConfig();
+    }
+
+    private void EnsureDefaults()
+    {
+        if (_config.SchemaVersion <= 0 || _config.SchemaVersion < CurrentConfigSchemaVersion)
+        {
+            _config.SchemaVersion = CurrentConfigSchemaVersion;
+        }
+
+        if (string.IsNullOrWhiteSpace(_config.Language))
+        {
+            _config.Language = "zh-CN";
+        }
+
+        if (string.IsNullOrWhiteSpace(_config.ThemeId))
+        {
+            _config.ThemeId = "default";
+        }
+
+        if (string.IsNullOrWhiteSpace(_config.DeviceId))
+        {
+            _config.DeviceId = Environment.MachineName;
+        }
+
+        if (string.IsNullOrWhiteSpace(_config.SyncRepositoryName))
+        {
+            _config.SyncRepositoryName = "flash-note";
+        }
+        else if (_config.SyncRepositoryName.Trim().Equals("flashnote-sync", StringComparison.OrdinalIgnoreCase))
+        {
+            _config.SyncRepositoryName = "flash-note";
+        }
+
+        if (string.IsNullOrWhiteSpace(_config.SyncBranch))
+        {
+            _config.SyncBranch = "master";
+        }
+
+        _config.Account ??= new AccountConfig();
     }
 }

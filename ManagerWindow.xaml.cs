@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -13,104 +15,237 @@ namespace FlashNote;
 
 public partial class ManagerWindow : Window
 {
-    private Action _onClose;
-    private bool _isDarkTheme = false; 
-    
+    private sealed class LibraryListItem
+    {
+        public string Id { get; init; } = string.Empty;
+        public string Name { get; init; } = string.Empty;
+        public bool IsCurrent { get; init; }
+        public bool CanDelete { get; init; }
+    }
+
+    private readonly Action _onClose;
+
     private System.Windows.Point _dragStartPoint;
-    private bool _isPotentialDrag = false;
-    private bool _canTearOff = false;
-    private bool _isSwipeActionTriggered = false; 
+    private bool _isPotentialDrag;
+    private bool _canTearOff;
+    private bool _isSwipeDragActive;
+    private bool _isSwipeMouseCaptured;
     private NoteModel? _draggedItem;
-    private StickyNoteWindow? _currentDraggingWindow = null;
-    
-    // 笔记库管理
+    private ListBoxItem? _draggedListBoxItem;
+    private StickyNoteWindow? _currentDraggingWindow;
+
     private LibraryManager? _libraryManager;
     private ConfigService? _configService;
+    private AuthService? _authService;
+    private SyncService? _syncService;
+
+    private const double SwipeArchiveThreshold = 95;
+    private const double TearOffRegionWidth = 45;
 
     public ManagerWindow(object viewModel, Action onClose)
     {
         InitializeComponent();
-        this.DataContext = viewModel;
+        DataContext = viewModel;
         _onClose = onClose;
     }
-    
-    // 设置LibraryManager（由App.xaml.cs调用）
-    public void SetLibraryManager(LibraryManager libraryManager, ConfigService configService)
+
+    public void SetLibraryManager(
+        LibraryManager libraryManager,
+        ConfigService configService,
+        AuthService authService,
+        SyncService syncService)
     {
         _libraryManager = libraryManager;
         _configService = configService;
+        _authService = authService;
+        _syncService = syncService;
         RefreshLibrariesList();
+        UpdateThemeToggleButton();
     }
-    
-    // 刷新笔记库列表
+
     private void RefreshLibrariesList()
     {
-        if (_configService == null) return;
-        
-        LibrariesList.ItemsSource = _configService.Libraries;
-        
-        // 更新当前笔记库名称
-        var currentLibrary = _libraryManager?.CurrentLibrary;
+        if (_configService == null || _libraryManager == null) return;
+
+        var currentLibrary = _libraryManager.CurrentLibrary;
+        var currentId = currentLibrary?.Id ?? string.Empty;
+        var canDelete = _configService.Libraries.Count > 1;
+
+        var items = new List<LibraryListItem>();
+        foreach (var library in _configService.Libraries)
+        {
+            items.Add(new LibraryListItem
+            {
+                Id = library.Id,
+                Name = library.Name,
+                IsCurrent = library.Id == currentId,
+                CanDelete = canDelete && library.Id != currentId
+            });
+        }
+
+        LibrariesList.ItemsSource = items;
         if (currentLibrary != null)
         {
             CurrentLibraryName.Text = currentLibrary.Name;
         }
     }
-    
-    // 点击笔记库按钮，显示/隐藏Popup
+
     private void OnLibraryButtonClick(object sender, RoutedEventArgs e)
     {
         LibraryPopup.IsOpen = !LibraryPopup.IsOpen;
     }
-    
-    // 切换笔记库
+
     private void OnSwitchLibraryClick(object sender, RoutedEventArgs e)
     {
-        if (sender is System.Windows.Controls.Button button && button.Tag is string libraryId)
+        if (sender is not Button button || button.Tag is not string libraryId) return;
+
+        try
         {
-            try
-            {
-                _libraryManager?.SwitchLibrary(libraryId);
-                RefreshLibrariesList();
-                LibraryPopup.IsOpen = false;
-            }
-            catch (Exception ex)
-            {
-                System.Windows.MessageBox.Show($"切换笔记库失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
-        }
-    }
-    
-    // 新建笔记库
-    private void OnNewLibraryClick(object sender, RoutedEventArgs e)
-    {
-        LibraryPopup.IsOpen = false;
-        
-        if (_libraryManager == null) return;
-        
-        var dialog = new NewLibraryDialog(_libraryManager) { Owner = this };
-        
-        if (dialog.ShowDialog() == true && dialog.Success)
-        {
+            _libraryManager?.SwitchLibrary(libraryId);
             RefreshLibrariesList();
-            var newLibrary = _configService?.Libraries.FirstOrDefault(l => l.Name == dialog.LibraryName);
-            if (newLibrary != null)
-            {
-                try
-                {
-                    _libraryManager.SwitchLibrary(newLibrary.Id);
-                    RefreshLibrariesList();
-                }
-                catch (Exception ex)
-                {
-                    System.Windows.MessageBox.Show($"切换到新笔记库失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-                }
-            }
+            LibraryPopup.IsOpen = false;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"切换笔记库失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
-    public void ShowAt(DockWindow dock)
+    private void OnDeleteLibraryClick(object sender, RoutedEventArgs e)
     {
+        if (sender is not Button button || button.Tag is not string libraryId) return;
+
+        var result = MessageBox.Show(
+            "确认删除该笔记库配置吗？\n仅从列表移除，不会删除磁盘数据。",
+            "删除笔记库",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (result != MessageBoxResult.Yes) return;
+
+        try
+        {
+            _libraryManager?.RemoveLibrary(libraryId);
+            RefreshLibrariesList();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"删除笔记库失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OnNewLibraryClick(object sender, RoutedEventArgs e)
+    {
+        LibraryPopup.IsOpen = false;
+        if (_libraryManager == null) return;
+
+        var dialog = new NewLibraryDialog(_libraryManager) { Owner = this };
+        if (dialog.ShowDialog() != true || !dialog.Success) return;
+
+        RefreshLibrariesList();
+        var newLibrary = _configService?.Libraries.FirstOrDefault(l => l.Name == dialog.LibraryName);
+        if (newLibrary == null) return;
+
+        try
+        {
+            _libraryManager.SwitchLibrary(newLibrary.Id);
+            RefreshLibrariesList();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"切换到新笔记库失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OnOpenSettingsClick(object sender, RoutedEventArgs e)
+    {
+        LibraryPopup.IsOpen = false;
+        if (DataContext == null) return;
+
+        if (_configService == null || _authService == null || _syncService == null) return;
+
+        var settings = new SettingsWindow(DataContext, _configService, _authService, _syncService)
+        {
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        settings.ShowDialog();
+    }
+
+    private void OnCreateQuickNoteClick(object sender, RoutedEventArgs e)
+    {
+        var dataService = _libraryManager?.GetDataService() ?? new DataService();
+        var note = new NoteModel
+        {
+            Content = string.Empty,
+            CreatedAt = DateTime.Now,
+            Category = "全部"
+        };
+
+        OpenQuickEditor(note, dataService, isNew: true);
+    }
+
+    private void OnNoteContentMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2) return;
+        if (sender is not FrameworkElement element || element.DataContext is not NoteModel note) return;
+
+        var dataService = _libraryManager?.GetDataService() ?? new DataService();
+        OpenQuickEditor(note, dataService, isNew: false);
+        e.Handled = true;
+    }
+
+    private void OnDateFilterClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not NoteModel note) return;
+        if (DataContext is not MainViewModel vm) return;
+
+        vm.FilterByDateCommand.Execute(note.TargetDate);
+        e.Handled = true;
+    }
+
+    private void OnOpenLinkedFolderClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not NoteModel note) return;
+        if (DataContext is not MainViewModel vm) return;
+
+        vm.OpenFolderPathCommand.Execute(note);
+        e.Handled = true;
+    }
+
+    private void OpenQuickEditor(NoteModel note, IDataService dataService, bool isNew)
+    {
+        const double editorWidth = 320;
+        const double editorHeight = 220;
+        var managerWidth = ActualWidth > 0 ? ActualWidth : Width;
+        var managerHeight = ActualHeight > 0 ? ActualHeight : Height;
+
+        var editor = new SimpleNoteEditorWindow(note, dataService, isNew, () => ReloadNotesAsync(isNew))
+        {
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = Left + Math.Max(0, (managerWidth - editorWidth) / 2),
+            Top = Top + Math.Max(0, (managerHeight - editorHeight) / 2)
+        };
+
+        editor.ShowDialog();
+    }
+
+    private async System.Threading.Tasks.Task ReloadNotesAsync(bool fromQuickCreate = false)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            await vm.RefreshAfterQuickEditAsync(fromQuickCreate);
+        }
+    }
+
+    public async void ShowAt(DockWindow dock)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            await vm.RefreshAfterQuickEditAsync(fromQuickCreate: false);
+        }
+
         var currentScreen = WpfScreenHelper.Screen.GetScreenFrom(dock);
         double targetLeft = 0;
         double targetTop = 0;
@@ -125,7 +260,7 @@ public partial class ManagerWindow : Window
                 startOffsetX = -50;
                 break;
             case DockSide.Right:
-                targetLeft = dock.Left - this.Width - 10;
+                targetLeft = dock.Left - Width - 10;
                 targetTop = dock.Top;
                 startOffsetX = 50;
                 break;
@@ -136,18 +271,18 @@ public partial class ManagerWindow : Window
                 break;
             case DockSide.Bottom:
                 targetLeft = dock.Left;
-                targetTop = dock.Top - this.Height - 10;
+                targetTop = dock.Top - Height - 10;
                 startOffsetY = 50;
                 break;
         }
 
-        this.Left = targetLeft;
-        this.Top = targetTop;
-        
-        this.Show();
-        this.Activate();
+        Left = targetLeft;
+        Top = targetTop;
 
-        this.Opacity = 0;
+        Show();
+        Activate();
+
+        Opacity = 0;
         CardTranslate.X = startOffsetX;
         CardTranslate.Y = startOffsetY;
 
@@ -160,172 +295,142 @@ public partial class ManagerWindow : Window
 
         CardTranslate.BeginAnimation(TranslateTransform.XProperty, moveXAnim);
         CardTranslate.BeginAnimation(TranslateTransform.YProperty, moveYAnim);
-        this.BeginAnimation(Window.OpacityProperty, fadeAnim);
+        BeginAnimation(Window.OpacityProperty, fadeAnim);
     }
 
     public void HideWindow()
     {
         var duration = TimeSpan.FromMilliseconds(200);
         var fadeAnim = new DoubleAnimation(1, 0, duration);
-        fadeAnim.Completed += (s, e) => this.Hide();
-        this.BeginAnimation(Window.OpacityProperty, fadeAnim);
+        fadeAnim.Completed += (_, _) => Hide();
+        BeginAnimation(Window.OpacityProperty, fadeAnim);
     }
 
-    private void OnHeaderDown(object sender, System.Windows.Input.MouseButtonEventArgs e) 
+    private void OnHeaderDown(object sender, MouseButtonEventArgs e)
     {
         if (e.LeftButton == MouseButtonState.Pressed)
         {
-            try { this.DragMove(); } catch { }
+            try { DragMove(); } catch { }
         }
     }
 
     private void OnCloseClicked(object sender, RoutedEventArgs e)
     {
-        _onClose?.Invoke();
+        _onClose.Invoke();
         HideWindow();
     }
 
     private void OnSortModeClick(object sender, RoutedEventArgs e)
     {
-        if (this.DataContext is MainViewModel vm)
+        if (DataContext is MainViewModel vm)
         {
             vm.ChangeSortModeCommand.Execute(null);
-            // 更新按钮图标
             SortModeIcon.Text = vm.SortModeText;
         }
     }
 
     private void OnToggleThemeClick(object sender, RoutedEventArgs e)
     {
-        _isDarkTheme = !_isDarkTheme;
-        UpdateThemeResources(_isDarkTheme);
-        ThemeButton.Content = _isDarkTheme ? "☀" : "🌙"; 
+        if (_configService == null) return;
+
+        var currentTheme = string.IsNullOrWhiteSpace(_configService.ThemeId)
+            ? "default"
+            : _configService.ThemeId.Trim().ToLowerInvariant();
+        var nextTheme = currentTheme == "default" ? "classic-gray" : "default";
+
+        _configService.ThemeId = nextTheme;
+        _configService.SaveConfig();
+
+        if (Application.Current is App app)
+        {
+            app.ApplyTheme(nextTheme);
+        }
+
+        UpdateThemeToggleButton();
     }
 
-    private void UpdateThemeResources(bool isDark)
+    private void UpdateThemeToggleButton()
     {
-        var dict = System.Windows.Application.Current.Resources;
+        if (_configService == null) return;
 
-        if (isDark)
-        {
-            // === Dark Mode ===
-            dict["WindowBackground"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#252526"));
-            dict["HeaderBackground"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#2D2D30"));
-            
-            // 【优化】深色模式卡片背景稍微带点透明度 (F2 = ~95% opacity) 避免死黑
-            dict["CardBackground"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#F2252526"));
-            
-            dict["PrimaryText"]      = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EEEEEE"));
-            dict["SecondaryText"]    = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#AAAAAA"));
-            
-            dict["DateTodayColor"]    = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FFFFFF")); 
-            dict["DateTomorrowColor"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#888888")); 
-            dict["DateFutureColor"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#555555")); 
+        var currentTheme = string.IsNullOrWhiteSpace(_configService.ThemeId)
+            ? "default"
+            : _configService.ThemeId.Trim().ToLowerInvariant();
 
-            dict["IconColor"]        = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#CCCCCC"));
-            dict["IconHoverColor"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#FFFFFF"));
-            dict["BorderBrush"]      = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#3F3F46"));
-            dict["SeparatorBrush"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#333333"));
-            dict["HoverBackground"]  = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#37373D"));
-            dict["DecorateBar"]      = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#555555"));
-            dict["ShadowColor"]      = System.Windows.Media.Colors.Black; 
-        }
-        else
-        {
-            // === Light Mode ===
-            dict["WindowBackground"] = new SolidColorBrush(System.Windows.Media.Colors.White);
-            dict["HeaderBackground"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#F9F9F9"));
-            dict["CardBackground"]   = new SolidColorBrush(System.Windows.Media.Colors.White);
-            dict["PrimaryText"]      = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#333333"));
-            dict["SecondaryText"]    = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#999999"));
-            
-            dict["DateTodayColor"]    = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#666666")); 
-            dict["DateTomorrowColor"] = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#999999")); 
-            dict["DateFutureColor"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#BBBBBB")); 
-
-            dict["IconColor"]        = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#AAAAAA"));
-            dict["IconHoverColor"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#666666"));
-            dict["BorderBrush"]      = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EEEEEE"));
-            dict["SeparatorBrush"]   = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#F0F0F0"));
-            dict["HoverBackground"]  = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#F5F7FA"));
-            dict["DecorateBar"]      = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#E0E0E0"));
-            dict["ShadowColor"]      = System.Windows.Media.Colors.Black;
-        }
+        ThemeButton.Content = currentTheme == "default" ? "BW" : "DF";
+        ThemeButton.ToolTip = currentTheme == "default" ? "切换为灰阶主题" : "切换为默认主题";
     }
 
-    private void ListBox_PreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    private void ListBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (e.OriginalSource is DependencyObject source && IsInsideInteractiveControl(source))
+        {
+            return;
+        }
+
         _dragStartPoint = e.GetPosition(this);
-        
-        var item = GetElementFromPoint(NotesListBox, e.GetPosition(NotesListBox)) as System.Windows.Controls.ListBoxItem;
-        if (item != null)
-        {
-            _draggedItem = item.Content as NoteModel;
-            _isPotentialDrag = true;
-            _isSwipeActionTriggered = false; 
-            _currentDraggingWindow = null; 
 
-            System.Windows.Point posInItem = e.GetPosition(item);
-            
-            // Increase tear-off area to 150 (from 60)
-            if (posInItem.X < 150) _canTearOff = true;
-            else _canTearOff = false;
-        }
+        var item = GetElementFromPoint(NotesListBox, e.GetPosition(NotesListBox)) as ListBoxItem;
+        if (item == null) return;
+
+        _draggedItem = item.Content as NoteModel;
+        _draggedListBoxItem = item;
+        _isPotentialDrag = true;
+        _isSwipeDragActive = false;
+        _currentDraggingWindow = null;
+
+        var transform = GetOrCreateTranslateTransform(item);
+        transform.BeginAnimation(TranslateTransform.XProperty, null);
+        item.BeginAnimation(UIElement.OpacityProperty, null);
+        transform.X = 0;
+        item.Opacity = 1;
+
+        System.Windows.Point posInItem = e.GetPosition(item);
+        _canTearOff = posInItem.X <= TearOffRegionWidth;
     }
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [DllImport("user32.dll")]
     private static extern bool ReleaseCapture();
 
     private void OnResizeGripDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.LeftButton == MouseButtonState.Pressed)
-        {
-            e.Handled = true;
-            ReleaseCapture();
-            SendMessage(new System.Windows.Interop.WindowInteropHelper(this).Handle, 0x112, (IntPtr)0xF006, IntPtr.Zero);
-        }
-    }
-    
-    // ...
+        if (e.LeftButton != MouseButtonState.Pressed) return;
 
+        e.Handled = true;
+        ReleaseCapture();
+        SendMessage(new System.Windows.Interop.WindowInteropHelper(this).Handle, 0x112, (IntPtr)0xF006, IntPtr.Zero);
+    }
 
     private void ListBox_PreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
     {
         if (_currentDraggingWindow != null)
         {
             var screenPos = PointToScreen(e.GetPosition(this));
-            _currentDraggingWindow.Left = screenPos.X - 110; 
-            _currentDraggingWindow.Top = screenPos.Y - 20; 
+            _currentDraggingWindow.Left = screenPos.X - 110;
+            _currentDraggingWindow.Top = screenPos.Y - 20;
             return;
         }
 
         if (!_isPotentialDrag || _draggedItem == null) return;
-        
+
         if (e.LeftButton == MouseButtonState.Released)
         {
-            _isPotentialDrag = false;
-            _draggedItem = null;
+            ResetDragState(resetSwipeVisual: true);
             return;
         }
 
         var currentPoint = e.GetPosition(this);
-        bool isOutside = currentPoint.X < 0 || currentPoint.X > this.ActualWidth ||
-                         currentPoint.Y < 0 || currentPoint.Y > this.ActualHeight;
+        bool isOutside = currentPoint.X < 0 || currentPoint.X > ActualWidth || currentPoint.Y < 0 || currentPoint.Y > ActualHeight;
 
         if (isOutside && _canTearOff)
         {
-            _isPotentialDrag = false; 
+            _isPotentialDrag = false;
             var dataService = _libraryManager?.GetDataService() ?? new DataService();
-            _currentDraggingWindow = new StickyNoteWindow(_draggedItem, dataService, async () => 
-            {
-                if (this.DataContext is MainViewModel vm)
-                {
-                    await vm.LoadNotesAsync(vm.SearchText, vm.CurrentCategory);
-                }
-            });
+            _currentDraggingWindow = new StickyNoteWindow(_draggedItem, dataService, () => _ = ReloadNotesAsync());
+
             var screenPos = PointToScreen(currentPoint);
             _currentDraggingWindow.Left = screenPos.X - 110;
             _currentDraggingWindow.Top = screenPos.Y - 20;
@@ -333,49 +438,144 @@ public partial class ManagerWindow : Window
             return;
         }
 
-        if (!_canTearOff && !_isSwipeActionTriggered && _draggedItem != null)
-        {
-            double deltaX = currentPoint.X - _dragStartPoint.X;
-            double deltaY = Math.Abs(currentPoint.Y - _dragStartPoint.Y);
+        if (_canTearOff || _draggedListBoxItem == null || _draggedItem.IsDone) return;
 
-            if (deltaY < 30)
+        var deltaX = currentPoint.X - _dragStartPoint.X;
+        var deltaY = Math.Abs(currentPoint.Y - _dragStartPoint.Y);
+        if (deltaY > 40) return;
+
+        if (deltaX <= 0)
+        {
+            var resetTransform = GetOrCreateTranslateTransform(_draggedListBoxItem);
+            resetTransform.X = 0;
+            _draggedListBoxItem.Opacity = 1;
+            return;
+        }
+
+        if (!_isSwipeDragActive && deltaX < 8) return;
+        if (!_isSwipeDragActive)
+        {
+            _isSwipeDragActive = true;
+            if (!_isSwipeMouseCaptured)
             {
-                if (deltaX > 80 && !_draggedItem.IsDone)
-                {
-                    if (this.DataContext is MainViewModel vm)
-                    {
-                        vm.MarkAsDoneCommand.Execute(_draggedItem);
-                        _isSwipeActionTriggered = true; 
-                    }
-                }
-                else if (deltaX < -80 && _draggedItem.IsDone)
-                {
-                    if (this.DataContext is MainViewModel vm)
-                    {
-                        vm.MarkAsUndoneCommand.Execute(_draggedItem);
-                        _isSwipeActionTriggered = true;
-                    }
-                }
+                _isSwipeMouseCaptured = NotesListBox.CaptureMouse();
             }
+        }
+
+        var transform = GetOrCreateTranslateTransform(_draggedListBoxItem);
+        transform.X = Math.Max(0, Math.Min(deltaX, 220));
+        _draggedListBoxItem.Opacity = 1 - Math.Min(transform.X / 260, 0.5);
+    }
+
+    private void ListBox_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_draggedItem != null && _draggedListBoxItem != null && !_canTearOff && _isSwipeDragActive)
+        {
+            var item = _draggedListBoxItem;
+            var note = _draggedItem;
+            var transform = GetOrCreateTranslateTransform(item);
+
+            if (transform.X > SwipeArchiveThreshold && !note.IsDone && DataContext is MainViewModel vm)
+            {
+                var outAnim = new DoubleAnimation(transform.X, 260, TimeSpan.FromMilliseconds(160))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                var fadeAnim = new DoubleAnimation(item.Opacity, 0.2, TimeSpan.FromMilliseconds(140));
+                outAnim.Completed += (_, _) =>
+                {
+                    vm.MarkAsDoneCommand.Execute(note);
+                    var backAnim = new DoubleAnimation(260, 0, TimeSpan.FromMilliseconds(120));
+                    transform.BeginAnimation(TranslateTransform.XProperty, backAnim);
+                    item.Opacity = 1;
+                };
+
+                transform.BeginAnimation(TranslateTransform.XProperty, outAnim);
+                item.BeginAnimation(UIElement.OpacityProperty, fadeAnim);
+            }
+            else
+            {
+                var backAnim = new DoubleAnimation(transform.X, 0, TimeSpan.FromMilliseconds(120))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                transform.BeginAnimation(TranslateTransform.XProperty, backAnim);
+                item.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(item.Opacity, 1, TimeSpan.FromMilliseconds(120)));
+            }
+        }
+
+        ResetDragState(resetSwipeVisual: false);
+    }
+
+    private void ResetDragState(bool resetSwipeVisual)
+    {
+        if (resetSwipeVisual && _draggedListBoxItem != null)
+        {
+            var transform = GetOrCreateTranslateTransform(_draggedListBoxItem);
+            transform.BeginAnimation(TranslateTransform.XProperty, null);
+            _draggedListBoxItem.BeginAnimation(UIElement.OpacityProperty, null);
+            transform.X = 0;
+            _draggedListBoxItem.Opacity = 1;
+        }
+
+        _isPotentialDrag = false;
+        _isSwipeDragActive = false;
+        _draggedItem = null;
+        _draggedListBoxItem = null;
+        _currentDraggingWindow = null;
+
+        if (_isSwipeMouseCaptured)
+        {
+            NotesListBox.ReleaseMouseCapture();
+            _isSwipeMouseCaptured = false;
         }
     }
 
-    private void ListBox_PreviewMouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    private static bool IsInsideInteractiveControl(DependencyObject source)
     {
-        _isPotentialDrag = false;
-        _draggedItem = null;
-        _currentDraggingWindow = null;
+        DependencyObject? current = source;
+        while (current != null)
+        {
+            if (current is Button || current is TextBox || current is PasswordBox ||
+                current is ComboBox || current is DatePicker || current is Slider ||
+                current is System.Windows.Controls.Primitives.ScrollBar || current is MenuItem)
+            {
+                return true;
+            }
+
+            if (current is ListBoxItem)
+            {
+                break;
+            }
+
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
+
+    private static TranslateTransform GetOrCreateTranslateTransform(UIElement element)
+    {
+        if (element.RenderTransform is TranslateTransform translate)
+        {
+            return translate;
+        }
+
+        translate = new TranslateTransform();
+        element.RenderTransform = translate;
+        return translate;
     }
 
     private object? GetElementFromPoint(System.Windows.Controls.ListBox listbox, System.Windows.Point point)
     {
-        UIElement? element = listbox.InputHitTest(point) as UIElement;
+        var element = listbox.InputHitTest(point) as UIElement;
         while (element != null)
         {
             if (element == listbox) return null;
-            if (element is System.Windows.Controls.ListBoxItem item) return item;
+            if (element is ListBoxItem item) return item;
             element = VisualTreeHelper.GetParent(element) as UIElement;
         }
+
         return null;
     }
 }

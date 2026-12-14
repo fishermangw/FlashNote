@@ -13,6 +13,10 @@ namespace FlashNote.Services;
 public class DataService : IDataService
 {
     private string _notesFolder;
+    private const int CurrentNoteSchemaVersion = 2;
+    private readonly string _deviceId = Environment.MachineName;
+
+    public event Action? NotesChanged;
 
     // 默认构造函数（用于DI）
     public DataService()
@@ -56,26 +60,10 @@ public class DataService : IDataService
         await _cacheLock.WaitAsync();
         try
         {
-            if (_isCacheInitialized) return _noteCache.Values.ToList();
-
-            if (!Directory.Exists(_notesFolder)) return new List<NoteModel>();
-
-            var files = Directory.GetFiles(_notesFolder, "*.md");
-            var tasks = files.Select(async file => 
+            if (!_isCacheInitialized)
             {
-                try { return await ParseNoteFileAsync(file); }
-                catch { return null; }
-            });
-
-            var results = await Task.WhenAll(tasks);
-            
-            _noteCache.Clear();
-            foreach (var note in results)
-            {
-                if (note != null) _noteCache[note.Id] = note;
+                await InitializeCacheLockedAsync();
             }
-            
-            _isCacheInitialized = true;
             return _noteCache.Values.ToList();
         }
         finally
@@ -84,32 +72,107 @@ public class DataService : IDataService
         }
     }
 
+    private async Task InitializeCacheLockedAsync()
+    {
+        if (_isCacheInitialized) return;
+
+        if (!Directory.Exists(_notesFolder))
+        {
+            _noteCache.Clear();
+            _isCacheInitialized = true;
+            return;
+        }
+
+        var files = Directory.GetFiles(_notesFolder, "*.md");
+        var tasks = files.Select(async file =>
+        {
+            try { return await ParseNoteFileAsync(file); }
+            catch { return null; }
+        });
+
+        var results = await Task.WhenAll(tasks);
+
+        _noteCache.Clear();
+        foreach (var note in results)
+        {
+            if (note != null)
+            {
+                NormalizeNoteMetadata(note, incrementVersion: false);
+                _noteCache[note.Id] = note;
+            }
+        }
+
+        _isCacheInitialized = true;
+    }
+
     /// <summary>
     /// 添加新笔记
     /// </summary>
     public async Task AddNoteAsync(NoteModel note)
     {
-        // 更新缓存
-        _noteCache[note.Id] = note;
-        await SaveNoteToFileAsync(note);
+        var changed = false;
+        await _cacheLock.WaitAsync();
+        try
+        {
+            if (!_isCacheInitialized)
+            {
+                await InitializeCacheLockedAsync();
+            }
+
+            if (string.IsNullOrWhiteSpace(note.Id))
+            {
+                note.Id = Guid.NewGuid().ToString();
+            }
+
+            NormalizeNoteMetadata(note, incrementVersion: false);
+            note.IsDeleted = false;
+            _noteCache[note.Id] = note;
+            await SaveNoteToFileAsync(note);
+            changed = true;
+        }
+        finally
+        {
+            _cacheLock.Release();
+        }
+
+        if (changed)
+        {
+            RaiseNotesChanged();
+        }
     }
 
     /// <summary>
     /// 删除笔记
     /// </summary>
-    public Task DeleteNoteAsync(string id)
+    public async Task DeleteNoteAsync(string id)
     {
-        return Task.Run(() =>
+        var changed = false;
+        await _cacheLock.WaitAsync();
+        try
         {
-            // 更新缓存
-            _noteCache.TryRemove(id, out _);
-            
-            var filePath = Path.Combine(_notesFolder, $"{id}.md");
-            if (File.Exists(filePath))
+            if (!_isCacheInitialized)
             {
-                File.Delete(filePath);
+                await InitializeCacheLockedAsync();
             }
-        });
+
+            var existing = _noteCache.TryGetValue(id, out var cached) ? cached : null;
+            var tombstone = existing ?? new NoteModel { Id = id, CreatedAt = DateTime.Now };
+            tombstone.IsDeleted = true;
+            tombstone.IsDone = true;
+            NormalizeNoteMetadata(tombstone, incrementVersion: true);
+            _noteCache[id] = tombstone;
+            await SaveNoteToFileAsync(tombstone);
+            changed = true;
+        }
+        finally
+        {
+            _cacheLock.Release();
+        }
+
+        if (changed)
+        {
+            RaiseNotesChanged();
+        }
     }
 
     /// <summary>
@@ -117,9 +180,29 @@ public class DataService : IDataService
     /// </summary>
     public async Task UpdateNoteAsync(NoteModel note)
     {
-        // 更新缓存
-        _noteCache[note.Id] = note;
-        await SaveNoteToFileAsync(note);
+        var changed = false;
+        await _cacheLock.WaitAsync();
+        try
+        {
+            if (!_isCacheInitialized)
+            {
+                await InitializeCacheLockedAsync();
+            }
+
+            NormalizeNoteMetadata(note, incrementVersion: true);
+            _noteCache[note.Id] = note;
+            await SaveNoteToFileAsync(note);
+            changed = true;
+        }
+        finally
+        {
+            _cacheLock.Release();
+        }
+
+        if (changed)
+        {
+            RaiseNotesChanged();
+        }
     }
 
     /// <summary>
@@ -132,8 +215,7 @@ public class DataService : IDataService
     {
         var allNotes = await LoadAllNotesAsync();
 
-        // 1. 基础过滤（归档 vs 非归档）
-        IEnumerable<NoteModel> query = allNotes;
+        IEnumerable<NoteModel> query = allNotes.Where(n => !n.IsDeleted);
 
         if (category == "归档")
         {
@@ -211,7 +293,7 @@ public class DataService : IDataService
     {
         var allNotes = await LoadAllNotesAsync();
         return allNotes
-            .Where(n => !n.IsDone && n.TargetDate.HasValue && n.TargetDate.Value.Date == DateTime.Today)
+            .Where(n => !n.IsDeleted && !n.IsDone && n.TargetDate.HasValue && n.TargetDate.Value.Date == DateTime.Today)
             .OrderByDescending(n => n.IsPinned)
             .ThenByDescending(n => n.CreatedAt)
             .Take(limit)
@@ -230,6 +312,7 @@ public class DataService : IDataService
 
         foreach (var note in allNotes)
         {
+            if (note.IsDeleted) continue;
             if (!string.IsNullOrEmpty(note.Content))
             {
                 foreach (System.Text.RegularExpressions.Match match in regex.Matches(note.Content))
@@ -292,6 +375,21 @@ public class DataService : IDataService
                     case "created": 
                         if (DateTime.TryParse(value, out var dt)) note.CreatedAt = dt; 
                         break;
+                    case "updated":
+                        if (DateTime.TryParse(value, out var udt)) note.UpdatedAt = udt;
+                        break;
+                    case "version":
+                        if (int.TryParse(value, out var version)) note.Version = version;
+                        break;
+                    case "device":
+                        note.DeviceId = value;
+                        break;
+                    case "deleted":
+                        if (bool.TryParse(value, out var deleted)) note.IsDeleted = deleted;
+                        break;
+                    case "schema":
+                        if (int.TryParse(value, out var schema)) note.SchemaVersion = schema;
+                        break;
                     case "pinned": 
                         if (bool.TryParse(value, out var p)) note.IsPinned = p; 
                         break;
@@ -299,6 +397,7 @@ public class DataService : IDataService
                         if (bool.TryParse(value, out var d)) note.IsDone = d; 
                         break;
                     case "image": note.ImageName = value; break;
+                    case "folder": note.LinkedFolderPath = value; break;
                     case "category": note.Category = value; break;
                     case "target": 
                         if (DateTime.TryParse(value, out var td)) note.TargetDate = td; 
@@ -309,13 +408,9 @@ public class DataService : IDataService
 
         if (foundEnd && contentStartLine < lines.Length)
         {
-            // 读取剩余内容
-            var sb = new StringBuilder();
-            for (int i = contentStartLine; i < lines.Length; i++)
-            {
-                sb.AppendLine(lines[i]);
-            }
-            note.Content = sb.ToString().TrimEnd(); // 去除末尾多余换行
+            // 只跳过写入时添加的分隔空行，保留正文中的空行和 Markdown 行尾空格。
+            if (lines[contentStartLine].Length == 0) contentStartLine++;
+            note.Content = string.Join(Environment.NewLine, lines, contentStartLine, lines.Length - contentStartLine);
         }
         else
         {
@@ -328,13 +423,21 @@ public class DataService : IDataService
 
     private async Task SaveNoteToFileAsync(NoteModel note)
     {
+        NormalizeNoteMetadata(note, incrementVersion: false);
+
         var sb = new StringBuilder();
         sb.AppendLine("---");
         sb.AppendLine($"id: {note.Id}");
         sb.AppendLine($"created: {note.CreatedAt:o}"); // ISO 8601
+        sb.AppendLine($"updated: {note.UpdatedAt:o}");
+        sb.AppendLine($"version: {note.Version}");
+        sb.AppendLine($"device: {note.DeviceId}");
+        sb.AppendLine($"schema: {note.SchemaVersion}");
+        sb.AppendLine($"deleted: {note.IsDeleted.ToString().ToLower()}");
         sb.AppendLine($"pinned: {note.IsPinned.ToString().ToLower()}");
         sb.AppendLine($"done: {note.IsDone.ToString().ToLower()}");
         if (!string.IsNullOrEmpty(note.ImageName)) sb.AppendLine($"image: {note.ImageName}");
+        if (!string.IsNullOrWhiteSpace(note.LinkedFolderPath)) sb.AppendLine($"folder: {note.LinkedFolderPath}");
         if (!string.IsNullOrEmpty(note.Category)) sb.AppendLine($"category: {note.Category}");
         if (note.TargetDate.HasValue) sb.AppendLine($"target: {note.TargetDate.Value:o}");
         sb.AppendLine("---");
@@ -343,5 +446,52 @@ public class DataService : IDataService
 
         var filePath = Path.Combine(_notesFolder, $"{note.Id}.md");
         await File.WriteAllTextAsync(filePath, sb.ToString());
+    }
+
+    private void NormalizeNoteMetadata(NoteModel note, bool incrementVersion)
+    {
+        if (note.CreatedAt == default)
+        {
+            note.CreatedAt = DateTime.Now;
+        }
+
+        if (note.UpdatedAt == default)
+        {
+            note.UpdatedAt = note.CreatedAt;
+        }
+
+        if (note.Version <= 0)
+        {
+            note.Version = 1;
+        }
+
+        if (string.IsNullOrWhiteSpace(note.DeviceId))
+        {
+            note.DeviceId = _deviceId;
+        }
+
+        if (note.SchemaVersion <= 0 || note.SchemaVersion < CurrentNoteSchemaVersion)
+        {
+            note.SchemaVersion = CurrentNoteSchemaVersion;
+        }
+
+        if (incrementVersion)
+        {
+            note.Version += 1;
+            note.UpdatedAt = DateTime.Now;
+            note.DeviceId = _deviceId;
+        }
+    }
+
+    private void RaiseNotesChanged()
+    {
+        try
+        {
+            NotesChanged?.Invoke();
+        }
+        catch
+        {
+            // Never interrupt note persistence when a subscriber fails.
+        }
     }
 }

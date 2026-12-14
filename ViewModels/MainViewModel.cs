@@ -4,9 +4,12 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using System.Threading.Tasks;
+using System.Threading;
 using System.Linq;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
+using System.Windows.Forms;
 using FlashNote.Models;
 using FlashNote.Services;
 
@@ -39,6 +42,7 @@ public class MainViewModel : ViewModelBase
 {
     private IDataService _dataService;
     private ITagService _tagService;
+    private readonly ConfigService _configService;
 
     private string _inputText = "";
     private string _searchText = "";
@@ -53,13 +57,16 @@ public class MainViewModel : ViewModelBase
     
     // 防止重复提交标志
     private bool _isSubmitting = false;
+    private int _notesLoadVersion = 0;
 
     public event Action? RequestClose;
+    public event Action? QuickNoteSubmitted;
 
-    public MainViewModel(IDataService dataService, ITagService tagService)
+    public MainViewModel(IDataService dataService, ITagService tagService, ConfigService configService)
     {
         _dataService = dataService;
         _tagService = tagService;
+        _configService = configService;
         Notes = new ObservableCollection<NoteModel>();
         RecentNotes = new ObservableCollection<NoteModel>(); 
         Categories = new ObservableCollection<string>();
@@ -88,6 +95,11 @@ public class MainViewModel : ViewModelBase
         AddNewNoteCommand = new RelayCommand(async _ => await AddNewNoteAsync());
         IncreaseFontSizeCommand = new RelayCommand(_ => NoteFontSize = Math.Min(NoteFontSize + 2, 30));
         DecreaseFontSizeCommand = new RelayCommand(_ => NoteFontSize = Math.Max(NoteFontSize - 2, 10));
+        AddFolderPathCommand = new RelayCommand(async p => await AddFolderPathAsync(p));
+        OpenFolderPathCommand = new RelayCommand(p => OpenFolderPath(p));
+        ClearFolderPathCommand = new RelayCommand(async p => await ClearFolderPathAsync(p));
+
+        NoteFontSize = _configService.NoteFontSize;
 
         _ = RefreshDataAsync();
     }
@@ -193,10 +205,10 @@ public class MainViewModel : ViewModelBase
     
     public string SortModeText => _sortMode switch
     {
-        SortMode.PinnedFirst => "📌",
-        SortMode.TargetDate => "⏰",
-        SortMode.CreatedDate => "📅",
-        _ => "📌"
+        SortMode.PinnedFirst => "▲",
+        SortMode.TargetDate => "◷",
+        SortMode.CreatedDate => "◎",
+        _ => "▲"
     };
     
     private void ChangeSortMode()
@@ -228,12 +240,21 @@ public class MainViewModel : ViewModelBase
     public double NoteFontSize
     {
         get => _noteFontSize;
-        set { _noteFontSize = value; OnPropertyChanged(); }
+        set
+        {
+            _noteFontSize = value;
+            OnPropertyChanged();
+            _configService.NoteFontSize = value;
+            _configService.SaveConfig();
+        }
     }
 
     public ICommand AddNewNoteCommand { get; }
     public ICommand IncreaseFontSizeCommand { get; }
     public ICommand DecreaseFontSizeCommand { get; }
+    public ICommand AddFolderPathCommand { get; }
+    public ICommand OpenFolderPathCommand { get; }
+    public ICommand ClearFolderPathCommand { get; }
 
     private async Task AddNewNoteAsync()
     {
@@ -260,6 +281,46 @@ public class MainViewModel : ViewModelBase
         
         // 5. Open it in StickyNoteWindow
         OpenStickyNote(newNote, true); // Open in Edit Mode
+    }
+
+    private async Task AddFolderPathAsync(object? parameter)
+    {
+        if (parameter is not NoteModel note) return;
+
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = "选择要关联的文件夹",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = true,
+            InitialDirectory = string.IsNullOrWhiteSpace(note.LinkedFolderPath) ? string.Empty : note.LinkedFolderPath
+        };
+
+        if (dialog.ShowDialog() == DialogResult.OK)
+        {
+            note.LinkedFolderPath = dialog.SelectedPath;
+            await _dataService.UpdateNoteAsync(note);
+            await LoadNotesAsync(SearchText, CurrentCategory);
+        }
+    }
+
+    private void OpenFolderPath(object? parameter)
+    {
+        if (parameter is not NoteModel note || string.IsNullOrWhiteSpace(note.LinkedFolderPath)) return;
+        if (!System.IO.Directory.Exists(note.LinkedFolderPath)) return;
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = note.LinkedFolderPath,
+            UseShellExecute = true
+        });
+    }
+
+    private async Task ClearFolderPathAsync(object? parameter)
+    {
+        if (parameter is not NoteModel note || string.IsNullOrWhiteSpace(note.LinkedFolderPath)) return;
+        note.LinkedFolderPath = string.Empty;
+        await _dataService.UpdateNoteAsync(note);
+        await LoadNotesAsync(SearchText, CurrentCategory);
     }
 
     public void OpenStickyNote(object? parameter, bool startEditing = false)
@@ -302,18 +363,63 @@ public class MainViewModel : ViewModelBase
     public void UpdateDataService(IDataService newDataService)
     {
         _dataService = newDataService;
-        _ = LoadNotesAsync(string.Empty, _currentCategory);
+        _ = RefreshDataAsync();
+    }
+
+    public async Task ReloadForLibrarySwitchAsync()
+    {
+        _currentFilterDate = null;
+        OnPropertyChanged(nameof(CurrentFilterDate));
+        CurrentCategory = "全部";
+        SearchText = string.Empty;
+        await RefreshDataAsync();
+    }
+
+
+    public async Task RefreshAfterQuickEditAsync(bool fromQuickCreate)
+    {
+        if (fromQuickCreate)
+        {
+            if (_currentFilterDate.HasValue)
+            {
+                _currentFilterDate = null;
+                OnPropertyChanged(nameof(CurrentFilterDate));
+            }
+
+            if (!string.IsNullOrEmpty(_searchText))
+            {
+                _searchText = string.Empty;
+                OnPropertyChanged(nameof(SearchText));
+            }
+
+            if (CurrentCategory != "全部")
+            {
+                CurrentCategory = "全部";
+            }
+        }
+
+        await RefreshDataAsync();
     }
 
     public async Task LoadNotesAsync(string keyword = "", string category = "全部")
 
     {
+        var requestVersion = Interlocked.Increment(ref _notesLoadVersion);
         var notes = await _dataService.SearchNotesAsync(keyword, category, _currentFilterDate, CurrentSortMode);
+        if (requestVersion != Volatile.Read(ref _notesLoadVersion))
+        {
+            return;
+        }
+
         Notes.Clear();
         foreach (var note in notes)
         {
             Notes.Add(note);
         }
+
+        // Some UI templates/virtualization paths can miss rapid Clear/Add sequences.
+        // Raising Notes property changed provides a conservative refresh signal.
+        OnPropertyChanged(nameof(Notes));
     }
 
     private async Task RefreshCategoriesAsync()
@@ -355,47 +461,43 @@ public class MainViewModel : ViewModelBase
         }
 
         _isSubmitting = true;
-
-        string finalContent = InputText;
-        var tagRegex = new Regex(@"#[^\s]+");
-        var match = tagRegex.Match(finalContent);
-        
-        if (match.Success) _lastUsedTag = match.Value;
-        else if (!string.IsNullOrEmpty(_lastUsedTag)) finalContent = $"{_lastUsedTag} {finalContent}";
-
-        // 解析内容中的第一张图片作为封面图
-        string coverImage = string.Empty;
-        var imgMatch = Regex.Match(finalContent, @"!\[.*?\]\((.*?)\)");
-        if (imgMatch.Success)
+        try
         {
-            coverImage = imgMatch.Groups[1].Value;
+            string finalContent = InputText;
+            var tagRegex = new Regex(@"#[^\s]+");
+            var match = tagRegex.Match(finalContent);
+
+            if (match.Success) _lastUsedTag = match.Value;
+            else if (!string.IsNullOrEmpty(_lastUsedTag)) finalContent = $"{_lastUsedTag} {finalContent}";
+
+            string coverImage = string.Empty;
+            var imgMatch = Regex.Match(finalContent, @"!\[.*?\]\((.*?)\)");
+            if (imgMatch.Success)
+            {
+                coverImage = imgMatch.Groups[1].Value;
+            }
+
+            var newNote = new NoteModel
+            {
+                Content = finalContent,
+                ImageName = coverImage,
+                CreatedAt = DateTime.Now,
+                TargetDate = SelectedDate,
+                Category = "全部"
+            };
+
+            await _dataService.AddNoteAsync(newNote);
+            await RefreshAfterQuickEditAsync(fromQuickCreate: true);
+            QuickNoteSubmitted?.Invoke();
+
+            InputText = "";
+            SelectedDate = null;
+            RequestClose?.Invoke();
         }
-
-        var newNote = new NoteModel
+        finally
         {
-            Content = finalContent,
-            ImageName = coverImage,
-            CreatedAt = DateTime.Now,
-            TargetDate = SelectedDate, 
-            Category = "全部"
-        };
-
-        // 1. 立即保存数据
-        await _dataService.AddNoteAsync(newNote);
-        
-        // 2. 立即触发关闭动画 (UI 消失)
-        RequestClose?.Invoke();
-
-        // 3. 【关键】等待动画播放完毕 (300ms) 再清空数据
-        await Task.Delay(300);
-        
-        // 4. 后台清空数据并刷新
-        InputText = "";
-        SelectedDate = null; 
-        
-        await RefreshDataAsync();
-
-        _isSubmitting = false;
+            _isSubmitting = false;
+        }
     }
 
     private async Task DeleteAsync(object? parameter)
@@ -416,8 +518,7 @@ public class MainViewModel : ViewModelBase
             if (note.IsDone == isDone) return;
             note.IsDone = isDone;
             await _dataService.UpdateNoteAsync(note);
-            
-            if (!isDone && CurrentCategory == "归档") await LoadNotesAsync(SearchText, CurrentCategory);
+            await LoadNotesAsync(SearchText, CurrentCategory);
             await RefreshRecentNotesAsync();
         }
     }

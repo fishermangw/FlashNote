@@ -8,6 +8,8 @@ namespace FlashNote.Services;
 
 public interface IDataService
 {
+    event Action? NotesChanged;
+
     void SetLibraryPath(string libraryPath);
     Task AddNoteAsync(NoteModel note);
     Task DeleteNoteAsync(string id);
