@@ -1,0 +1,24 @@
+name: FlashNote checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore locked dependencies and audit all packages
+        run: dotnet restore FlashNote.csproj -r win-x64 --locked-mode -warnaserror:NU1900,NU1901,NU1902,NU1903,NU1904
+      - name: Build Windows desktop
+        run: dotnet build FlashNote.csproj -r win-x64 -c Release --no-restore --no-self-contained
+      - name: Run offline regression tests
+        run: dotnet run --project tests/FlashNote.Checks.csproj -c Release
+      - name: Check real WPF resources and window templates
+        run: dotnet run --project tests/WindowsSmoke/WindowsSmoke.csproj -r win-x64 -c Release
