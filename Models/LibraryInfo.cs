@@ -23,6 +23,11 @@ public class LibraryInfo
     public string Path { get; set; } = string.Empty;
     
     /// <summary>
+    /// 仅当用户主动授权此库后才上传笔记。
+    /// </summary>
+    public bool SyncEnabled { get; set; }
+
+    /// <summary>
     /// 创建时间
     /// </summary>
     public DateTime CreatedAt { get; set; } = DateTime.Now;

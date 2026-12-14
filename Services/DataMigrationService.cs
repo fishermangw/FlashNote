@@ -9,6 +9,7 @@ namespace FlashNote.Services;
 public sealed class DataMigrationService
 {
     private const int TargetSchemaVersion = 2;
+    private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly ConfigService _configService;
 
     public DataMigrationService(ConfigService configService)
@@ -18,231 +19,105 @@ public sealed class DataMigrationService
 
     public MigrationRunSummary MigrateAllLibraries()
     {
-        var totalLibraries = 0;
         var totalFiles = 0;
-        var totalMigratedFiles = 0;
-
+        var migratedFiles = 0;
         foreach (var library in _configService.Libraries)
         {
-            totalLibraries++;
             var result = MigrateLibrary(library.Path);
             totalFiles += result.TotalFiles;
-            totalMigratedFiles += result.MigratedFiles;
+            migratedFiles += result.MigratedFiles;
         }
 
-        return new MigrationRunSummary(totalLibraries, totalFiles, totalMigratedFiles);
+        return new MigrationRunSummary(_configService.Libraries.Count, totalFiles, migratedFiles);
     }
 
     public MigrationResult MigrateLibrary(string libraryPath)
     {
-        var notesFolder = Path.Combine(libraryPath, "Notes");
-        if (!Directory.Exists(notesFolder))
-        {
-            return new MigrationResult(0, 0, null);
-        }
+        var notes = Path.Combine(libraryPath, "Notes");
+        if (!Directory.Exists(notes)) return new MigrationResult(0, 0, null);
+        if (LibraryIO.IsLink(notes)) throw new IOException("不能迁移链接目录。");
 
-        var noteFiles = Directory.GetFiles(notesFolder, "*.md", SearchOption.TopDirectoryOnly);
-        if (noteFiles.Length == 0)
-        {
-            return new MigrationResult(0, 0, null);
-        }
-
-        var migratedCount = 0;
+        var files = Directory.GetFiles(notes, "*.md", SearchOption.TopDirectoryOnly);
         var backupRoot = Path.Combine(libraryPath, ".migration-backup", $"{DateTime.Now:yyyyMMddHHmmss}-{Guid.NewGuid():N}");
         var changes = new List<(string Source, string Backup)>();
-
         try
         {
-            foreach (var file in noteFiles)
+            foreach (var file in files)
             {
-                var original = File.ReadAllText(file, Encoding.UTF8);
-                if (!TryParseFrontMatter(original, out var metadata, out var body))
-                {
-                    continue;
-                }
+                var id = Path.GetFileNameWithoutExtension(file);
+                if (!Guid.TryParse(id, out _) || LibraryIO.IsLink(file)) continue;
 
-                var migrated = BuildMigratedDocument(file, metadata, body);
-                if (NormalizeLineEndings(original) == NormalizeLineEndings(migrated))
-                {
-                    continue;
-                }
+                var bytes = File.ReadAllBytes(file);
+                string original;
+                try { original = Utf8.GetString(bytes); }
+                catch (DecoderFallbackException) { continue; }
+                var migrated = Upgrade(id, original);
+                if (migrated == null) continue;
 
+                if (LibraryIO.IsLink(backupRoot)) throw new IOException("迁移备份目录不能是链接。");
                 Directory.CreateDirectory(backupRoot);
-                var backupPath = Path.Combine(backupRoot, Path.GetFileName(file));
-                File.Copy(file, backupPath, true);
-
-                changes.Add((file, backupPath));
-                File.WriteAllText(file, migrated, Encoding.UTF8);
-                migratedCount++;
+                var backup = Path.Combine(backupRoot, Path.GetFileName(file));
+                LibraryIO.AtomicWriteBytes(backup, bytes);
+                if (!bytes.AsSpan().SequenceEqual(File.ReadAllBytes(file)))
+                    throw new IOException("迁移期间检测到笔记已被其他程序修改。");
+                LibraryIO.AtomicWrite(file, migrated);
+                changes.Add((file, backup));
             }
 
-            return new MigrationResult(noteFiles.Length, migratedCount, migratedCount > 0 ? backupRoot : null);
+            return new MigrationResult(files.Length, changes.Count, changes.Count > 0 ? backupRoot : null);
         }
         catch
         {
-            Rollback(changes);
+            foreach (var item in changes.AsEnumerable().Reverse())
+                LibraryIO.AtomicWriteBytes(item.Source, File.ReadAllBytes(item.Backup));
             throw;
         }
     }
 
-    private string BuildMigratedDocument(string filePath, Dictionary<string, string> metadata, string body)
+    private string? Upgrade(string fileId, string text)
     {
-        var id = GetValue(metadata, "id", Path.GetFileNameWithoutExtension(filePath));
-        var created = ParseDateTime(metadata, "created") ?? File.GetCreationTime(filePath);
-        var updated = ParseDateTime(metadata, "updated") ?? created;
-        var version = ParseInt(metadata, "version") ?? 1;
-        var device = GetValue(metadata, "device", _configService.DeviceId);
-        var schema = Math.Max(ParseInt(metadata, "schema") ?? 1, TargetSchemaVersion);
-
-        var deleted = ParseBool(metadata, "deleted") ?? false;
-        var pinned = ParseBool(metadata, "pinned") ?? false;
-        var done = ParseBool(metadata, "done") ?? false;
-
-        var image = GetValue(metadata, "image", string.Empty);
-        var folder = GetValue(metadata, "folder", string.Empty);
-        var category = GetValue(metadata, "category", "全部");
-        var target = ParseDateTime(metadata, "target");
-
-        var sb = new StringBuilder();
-        sb.AppendLine("---");
-        sb.AppendLine($"id: {id}");
-        sb.AppendLine($"created: {created:o}");
-        sb.AppendLine($"updated: {updated:o}");
-        sb.AppendLine($"version: {Math.Max(version, 1)}");
-        sb.AppendLine($"device: {device}");
-        sb.AppendLine($"schema: {schema}");
-        sb.AppendLine($"deleted: {deleted.ToString().ToLowerInvariant()}");
-        sb.AppendLine($"pinned: {pinned.ToString().ToLowerInvariant()}");
-        sb.AppendLine($"done: {done.ToString().ToLowerInvariant()}");
-
-        if (!string.IsNullOrWhiteSpace(image))
+        // 仅替换已知字段。未知前言、BOM、正文及 Markdown 的空白均按原样保留。
+        var first = text.IndexOf('\n');
+        if (first < 0 || text[..first].TrimStart('\uFEFF').TrimEnd('\r') != "---") return null;
+        var newline = text[first - 1] == '\r' ? "\r\n" : "\n";
+        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var header = new StringBuilder(text[..(first + 1)]);
+        var cursor = first + 1;
+        while (true)
         {
-            sb.AppendLine($"image: {image}");
-        }
-
-        if (!string.IsNullOrWhiteSpace(folder))
-        {
-            sb.AppendLine($"folder: {folder}");
-        }
-
-        if (!string.IsNullOrWhiteSpace(category))
-        {
-            sb.AppendLine($"category: {category}");
-        }
-
-        if (target.HasValue)
-        {
-            sb.AppendLine($"target: {target.Value:o}");
-        }
-
-        sb.AppendLine("---");
-        sb.Append(body);
-
-        return sb.ToString();
-    }
-
-    private static bool TryParseFrontMatter(string content, out Dictionary<string, string> metadata, out string body)
-    {
-        metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        body = string.Empty;
-
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            return false;
-        }
-
-        var lines = content.Replace("\r\n", "\n").Split('\n');
-        if (lines.Length < 3 || lines[0].Trim() != "---")
-        {
-            return false;
-        }
-
-        var endIndex = -1;
-        for (var i = 1; i < lines.Length; i++)
-        {
-            var line = lines[i].Trim();
-            if (line == "---")
+            var end = text.IndexOf('\n', cursor);
+            if (end < 0) end = text.Length;
+            var line = text[cursor..end].TrimEnd('\r');
+            if (line == "---") break;
+            if (end == text.Length) return null;
+            var colon = line.IndexOf(':');
+            var key = colon <= 0 ? string.Empty : line[..colon].Trim().ToLowerInvariant();
+            if (key is "id" or "created" or "done" or "pinned" or "device" or "schema" or "updated" or "version" or "deleted")
             {
-                endIndex = i;
-                break;
+                if (!fields.TryAdd(key, line[(colon + 1)..].Trim())) return null;
             }
 
-            var parts = lines[i].Split(new[] { ':' }, 2);
-            if (parts.Length != 2)
-            {
-                continue;
-            }
-
-            var key = parts[0].Trim();
-            var value = parts[1].Trim();
-            if (!string.IsNullOrWhiteSpace(key))
-            {
-                metadata[key] = value;
-            }
+            if (key is not ("device" or "schema"))
+                header.Append(text, cursor, end + 1 - cursor);
+            cursor = end + 1;
         }
 
-        if (endIndex < 0)
-        {
-            return false;
-        }
+        if (!fileId.Equals(fields.GetValueOrDefault("id"), StringComparison.OrdinalIgnoreCase) ||
+            !DateTime.TryParse(fields.GetValueOrDefault("created"), out _) ||
+            !bool.TryParse(fields.GetValueOrDefault("done"), out _) ||
+            !bool.TryParse(fields.GetValueOrDefault("pinned"), out _)) return null;
+        var schema = 1;
+        if (fields.TryGetValue("schema", out var raw) && !int.TryParse(raw, out schema)) return null;
+        if (schema < 1 || schema > TargetSchemaVersion) return null;
+        var anonymous = Guid.TryParse(fields.GetValueOrDefault("device"), out _);
+        if (schema == TargetSchemaVersion && anonymous) return null;
 
-        body = string.Join(Environment.NewLine, lines.Skip(endIndex + 1));
-        return true;
-    }
-
-    private static string GetValue(IReadOnlyDictionary<string, string> metadata, string key, string fallback)
-    {
-        return metadata.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value)
-            ? value
-            : fallback;
-    }
-
-    private static DateTime? ParseDateTime(IReadOnlyDictionary<string, string> metadata, string key)
-    {
-        if (!metadata.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
-
-        return DateTime.TryParse(raw, out var value) ? value : null;
-    }
-
-    private static int? ParseInt(IReadOnlyDictionary<string, string> metadata, string key)
-    {
-        if (!metadata.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
-
-        return int.TryParse(raw, out var value) ? value : null;
-    }
-
-    private static bool? ParseBool(IReadOnlyDictionary<string, string> metadata, string key)
-    {
-        if (!metadata.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
-
-        return bool.TryParse(raw, out var value) ? value : null;
-    }
-
-    private static string NormalizeLineEndings(string input)
-    {
-        return input.Replace("\r\n", "\n");
-    }
-
-    private static void Rollback(IEnumerable<(string Source, string Backup)> changes)
-    {
-        foreach (var change in changes.Reverse())
-        {
-            if (!File.Exists(change.Backup))
-            {
-                continue;
-            }
-
-            File.Copy(change.Backup, change.Source, true);
-        }
+        if (!fields.ContainsKey("updated")) header.Append("updated: ").Append(fields["created"]).Append(newline);
+        if (!fields.ContainsKey("version")) header.Append("version: 1").Append(newline);
+        if (!fields.ContainsKey("deleted")) header.Append("deleted: false").Append(newline);
+        header.Append("device: ").Append(anonymous ? fields["device"] : _configService.DeviceId).Append(newline);
+        header.Append("schema: ").Append(TargetSchemaVersion).Append(newline);
+        return header.Append(text, cursor, text.Length - cursor).ToString();
     }
 }
 

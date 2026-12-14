@@ -12,21 +12,23 @@ public class ConfigService
     private const int CurrentConfigSchemaVersion = 2;
     private readonly string _configPath;
     private readonly string _configBackupPath;
-    private AppConfig _config;
+    private readonly string _defaultLibraryPath;
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private AppConfig _config = new();
+    private string? _lastSaved;
 
-    public ConfigService()
+    public ConfigService() : this(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FlashNote"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FlashNote"))
     {
-        var appDataPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "FlashNote"
-        );
+    }
 
-        Directory.CreateDirectory(appDataPath);
-
-        _configPath = Path.Combine(appDataPath, "config.json");
+    internal ConfigService(string configDirectory, string defaultLibraryPath)
+    {
+        Directory.CreateDirectory(configDirectory);
+        _configPath = Path.Combine(configDirectory, "config.json");
         _configBackupPath = _configPath + ".bak";
-
-        _config = new AppConfig();
+        _defaultLibraryPath = defaultLibraryPath;
     }
 
     public string CurrentLibraryId
@@ -59,6 +61,36 @@ public class ConfigService
         set => _config.ThemeId = string.IsNullOrWhiteSpace(value) ? "default" : value.Trim();
     }
 
+    public string Hotkey
+    {
+        get => _config.Hotkey;
+        set => _config.Hotkey = string.IsNullOrWhiteSpace(value) ? "Shift+Space" : value.Trim();
+    }
+
+    public bool AutoBackup
+    {
+        get => _config.AutoBackup;
+        set => _config.AutoBackup = value;
+    }
+
+    public bool EnableReminders
+    {
+        get => _config.EnableReminders;
+        set => _config.EnableReminders = value;
+    }
+
+    public bool InheritTag
+    {
+        get => _config.InheritTag;
+        set => _config.InheritTag = value;
+    }
+
+    public bool SubmitOnDate
+    {
+        get => _config.SubmitOnDate;
+        set => _config.SubmitOnDate = value;
+    }
+
     public bool SyncEnabled
     {
         get => _config.SyncEnabled;
@@ -89,11 +121,7 @@ public class ConfigService
         set => _config.SyncBranch = string.IsNullOrWhiteSpace(value) ? "master" : value.Trim();
     }
 
-    public string DeviceId
-    {
-        get => string.IsNullOrWhiteSpace(_config.DeviceId) ? Environment.MachineName : _config.DeviceId;
-        set => _config.DeviceId = string.IsNullOrWhiteSpace(value) ? Environment.MachineName : value.Trim();
-    }
+    public string DeviceId => LibraryIO.DeviceId;
 
     public AccountConfig Account => _config.Account;
 
@@ -130,87 +158,94 @@ public class ConfigService
 
     public void LoadConfig()
     {
-        try
+        if (!File.Exists(_configPath) && !File.Exists(_configBackupPath))
         {
-            if (File.Exists(_configPath))
-            {
-                var json = File.ReadAllText(_configPath);
-                _config = JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
-                EnsureDefaults();
-            }
-            else
-            {
-                CreateDefaultConfig();
-            }
-        }
-        catch (Exception ex)
-        {
-            if (TryRestoreFromBackup())
-            {
-                return;
-            }
-
-            Console.WriteLine($"Config load failed: {ex.Message}, create default config.");
             CreateDefaultConfig();
+            return;
+        }
+
+        var main = ReadConfig(_configPath, out var cleanMain);
+        var backup = ReadConfig(_configBackupPath, out var cleanBackup);
+        _config = main ?? backup ?? throw new InvalidDataException("配置和备份均无法读取，请检查配置文件。");
+        EnsureDefaults();
+        _lastSaved = JsonSerializer.Serialize(_config, JsonOptions);
+        // 旧配置可能保存了令牌片段和计算机名，主文件及备份均仅保留受支持的字段。
+        if (main == null || cleanMain)
+            LibraryIO.AtomicWrite(_configPath, _lastSaved);
+        if (cleanBackup)
+            LibraryIO.AtomicWrite(_configBackupPath, backup == null ? _lastSaved : JsonSerializer.Serialize(backup, JsonOptions));
+    }
+
+    private static AppConfig? ReadConfig(string path, out bool clean)
+    {
+        clean = false;
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var root = document.RootElement;
+            var config = root.Deserialize<AppConfig>();
+            if (config?.Libraries == null || config.Libraries.Count == 0 ||
+                config.Libraries.Any(l => l == null || string.IsNullOrWhiteSpace(l.Id) ||
+                    string.IsNullOrWhiteSpace(l.Path) || !Path.IsPathFullyQualified(l.Path)))
+                return null;
+
+            clean = root.TryGetProperty("DeviceId", out _) ||
+                (root.TryGetProperty("Account", out var account) && account.ValueKind == JsonValueKind.Object &&
+                 account.TryGetProperty("TokenHint", out _));
+            if (ScrubRepositoryUrl(config)) clean = true;
+            if (clean)
+            {
+                config.SyncEnabled = false;
+                config.AutoSync = false;
+                foreach (var library in config.Libraries) library.SyncEnabled = false;
+            }
+            return config;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
-    public void SaveConfig()
+    private static bool ScrubRepositoryUrl(AppConfig config)
     {
-        try
+        if (string.IsNullOrWhiteSpace(config.SyncRepositoryUrl)) return false;
+        if (Uri.TryCreate(config.SyncRepositoryUrl, UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.Host == "gitee.com")
         {
-            EnsureDefaults();
-
-            if (File.Exists(_configPath))
-            {
-                File.Copy(_configPath, _configBackupPath, overwrite: true);
-            }
-
-            var tempPath = _configPath + ".tmp";
-            var options = new JsonSerializerOptions { WriteIndented = true };
-            var json = JsonSerializer.Serialize(_config, options);
-            File.WriteAllText(tempPath, json);
-
-            File.Move(tempPath, _configPath, overwrite: true);
+            if (uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0)
+                return false;
+            config.SyncRepositoryUrl = "https://gitee.com" + uri.AbsolutePath;
         }
-        catch (Exception ex)
+        else
         {
-            Console.WriteLine($"Config save failed: {ex.Message}");
-            throw;
+            config.SyncRepositoryUrl = string.Empty;
         }
+
+        config.SyncEnabled = false;
+        config.AutoSync = false;
+        return true;
     }
 
-    private bool TryRestoreFromBackup()
-    {
-        try
-        {
-            if (File.Exists(_configBackupPath))
-            {
-                var json = File.ReadAllText(_configBackupPath);
-                _config = JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
-                EnsureDefaults();
-                Console.WriteLine("Config restored from backup.");
-                return true;
-            }
-        }
-        catch
-        {
-            // ignored
-        }
+    public void SaveConfig() => SaveConfig(scrubBackup: false);
 
-        return false;
+    public void SaveConfig(bool scrubBackup)
+    {
+        EnsureDefaults();
+        var json = JsonSerializer.Serialize(_config, JsonOptions);
+        if (scrubBackup || _lastSaved != null)
+            LibraryIO.AtomicWrite(_configBackupPath, scrubBackup ? json : _lastSaved!);
+        LibraryIO.AtomicWrite(_configPath, json);
+        _lastSaved = json;
     }
 
     private void CreateDefaultConfig()
     {
-        var defaultPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "FlashNote"
-        );
-
+        var defaultPath = _defaultLibraryPath;
         var defaultLibrary = new LibraryInfo
         {
-            Id = Guid.NewGuid().ToString(),
+            Id = LibraryManager.ReadLibraryId(defaultPath) ?? Guid.NewGuid().ToString(),
             Name = "我的笔记",
             Path = defaultPath,
             CreatedAt = DateTime.Now,
@@ -225,7 +260,6 @@ public class ConfigService
         EnsureDefaults();
 
         Directory.CreateDirectory(defaultPath);
-        Directory.CreateDirectory(Path.Combine(defaultPath, "images"));
 
         SaveConfig();
     }
@@ -247,16 +281,13 @@ public class ConfigService
             _config.ThemeId = "default";
         }
 
-        if (string.IsNullOrWhiteSpace(_config.DeviceId))
-        {
-            _config.DeviceId = Environment.MachineName;
-        }
+        if (string.IsNullOrWhiteSpace(_config.Hotkey))
+            _config.Hotkey = "Shift+Space";
+
+        if (_config.Libraries.Count > 0 && GetCurrentLibrary() == null)
+            _config.CurrentLibraryId = _config.Libraries[0].Id;
 
         if (string.IsNullOrWhiteSpace(_config.SyncRepositoryName))
-        {
-            _config.SyncRepositoryName = "flash-note";
-        }
-        else if (_config.SyncRepositoryName.Trim().Equals("flashnote-sync", StringComparison.OrdinalIgnoreCase))
         {
             _config.SyncRepositoryName = "flash-note";
         }
@@ -266,6 +297,7 @@ public class ConfigService
             _config.SyncBranch = "master";
         }
 
+        ScrubRepositoryUrl(_config);
         _config.Account ??= new AccountConfig();
     }
 }

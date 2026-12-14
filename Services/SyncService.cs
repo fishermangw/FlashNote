@@ -1,12 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Security.Cryptography;
-using System.Text;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -17,666 +15,331 @@ namespace FlashNote.Services;
 
 public class SyncService
 {
-    private static readonly Regex GiteeRepoRegex = new(
-        @"^https?://gitee\.com/(?<user>[A-Za-z0-9_\-]+)/(?<repo>[A-Za-z0-9_\-.]+?)(?:\.git)?/?$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private readonly ConfigService _config;
+    private readonly AuthService _auth;
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private static readonly HttpClient Api = new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        BaseAddress = new Uri("https://gitee.com/api/v5/"),
+        Timeout = TimeSpan.FromSeconds(20),
+        MaxResponseContentBufferSize = 1024 * 1024
+    };
 
-    private readonly ConfigService _configService;
-    private readonly AuthService _authService;
+    public event Action? LocalFilesChanged;
 
     public SyncService(ConfigService configService, AuthService authService)
     {
-        _configService = configService;
-        _authService = authService;
+        _config = configService;
+        _auth = authService;
     }
+
+    public static bool ValidateSettings(string userId, string repositoryUrl, string repositoryName,
+        string branch, out string error)
+    {
+        try
+        {
+            Target.Parse(userId, repositoryUrl, repositoryName, branch);
+            error = string.Empty;
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private sealed record Target(string User, string Repo, string Branch)
+    {
+        internal string Url => $"https://gitee.com/{User}/{Repo}.git";
+        internal string Root => $"users/{User}/libraries";
+        internal static Target Parse(string user, string url, string repo, string branch)
+        {
+            if (!IsUser(user)) throw new InvalidOperationException("请先登录 Gitee 账号。");
+            if (!string.IsNullOrEmpty(repo) && !ValidRepo(repo))
+                throw new InvalidOperationException("仓库名无效，请只填写仓库名，不要包含路径或 .git。");
+            if (!string.IsNullOrWhiteSpace(url))
+            {
+                var match = Regex.Match(url.Trim(), @"\Ahttps://gitee\.com/([a-zA-Z0-9_-]+)/([a-zA-Z0-9_.-]+?)(?:\.git)?/?\z",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (!match.Success || !match.Groups[1].Value.Equals(user, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("请填写当前账户的 Gitee HTTPS 仓库地址，或留空使用仓库名。");
+                repo = match.Groups[2].Value;
+            }
+            if (!ValidRepo(repo))
+                throw new InvalidOperationException("仓库名无效，请只填写仓库名，不要包含路径或 .git。");
+            if (branch.Length is 0 or > 200 || branch.Contains("..") || branch == "HEAD" ||
+                branch.Split('/').Any(part => !Regex.IsMatch(part, @"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\z") ||
+                    part.EndsWith('.') || part.EndsWith(".lock", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("同步分支名无效，请检查分支名称。");
+            return new Target(user, repo, branch);
+        }
+
+        private static bool ValidRepo(string repo) =>
+            Regex.IsMatch(repo, @"\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}\z") &&
+            !repo.Contains("..") && !repo.EndsWith('.') && !repo.EndsWith(".git", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private Target Current => Target.Parse(_auth.CurrentUserId, _config.SyncRepositoryUrl,
+        _config.SyncRepositoryName, _config.SyncBranch);
 
     public string GetRemoteRootPreview()
     {
-        var identity = ResolveRepoIdentity();
-        if (string.IsNullOrWhiteSpace(identity.UserId))
-        {
-            return "登录后使用个人仓库，或指定 Gitee 仓库 URL。";
-        }
-
-        var remoteUrl = BuildRemoteUrl(identity.UserId, identity.RepoName, null, withToken: false);
-        var cache = GetCacheDirectory(identity.UserId, identity.RepoName);
-        return $"Gitee: {remoteUrl} | 缓存: {cache}";
+        try { return Current.Url + " · " + Current.Branch; }
+        catch (InvalidOperationException ex) { return ex.Message; }
     }
+
+    private static bool IsUser(string user) => Regex.IsMatch(user, @"\A[A-Za-z0-9_-]{3,64}\z") &&
+        LibraryIO.IsSafeName(user);
+
+    // 用户名必须与令牌的实际所有者一致。禁止凭据出现在查询串、Git 地址或诊断消息中。
+    public static async Task<bool> VerifyAccountAsync(string userId, string token)
+    {
+        if (!IsUser(userId) || string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl)) return false;
+        using var response = await SendAsync("user", token);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) return false;
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("Gitee 账号验证暂时不可用。");
+        var info = await ReadResponseAsync(response);
+        return Matches(info, "login", userId);
+    }
+
+    private static bool Matches(JsonElement obj, string property, string expected) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(property, out var value) &&
+        value.ValueKind == JsonValueKind.String && expected.Equals(value.GetString(), StringComparison.OrdinalIgnoreCase);
+
+    private sealed class TransientFailure() : InvalidOperationException("Gitee 暂时无法连接，请稍后重试。");
+
+    private static async Task<HttpResponseMessage> SendAsync(string path, string token, HttpContent? content = null)
+    {
+        using var request = new HttpRequestMessage(content == null ? HttpMethod.Get : HttpMethod.Post, path);
+        try
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("token", token);
+            request.Content = content;
+            var response = await Api.SendAsync(request);
+            if (response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.BadGateway or
+                HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+            {
+                response.Dispose();
+                throw new TransientFailure();
+            }
+            return response;
+        }
+        catch (TaskCanceledException) { throw new TransientFailure(); }
+        catch (HttpRequestException ex) when (ex.HttpRequestError is HttpRequestError.ConnectionError or
+            HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded)
+        {
+            throw new TransientFailure();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or FormatException)
+        {
+            throw new InvalidOperationException("Gitee 连接失败，请检查网络和账户授权后重试。");
+        }
+    }
+
+    private static async Task<JsonElement> ReadResponseAsync(HttpResponseMessage response)
+    {
+        try { return JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsByteArrayAsync()); }
+        catch (JsonException) { throw new InvalidOperationException("Gitee 返回的数据格式异常，已停止同步。"); }
+    }
+
+    private static async Task CheckRepositoryAsync(Target target, string token, bool allowCreate)
+    {
+        if (!await VerifyAccountAsync(target.User, token))
+            throw new InvalidOperationException("Gitee 身份验证失败，请重新登录。");
+
+        var path = $"repos/{target.User}/{target.Repo}";
+        var response = await SendAsync(path, token);
+        if (response.StatusCode == HttpStatusCode.NotFound && allowCreate)
+        {
+            response.Dispose();
+            var form = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["name"] = target.Repo, ["private"] = "true", ["auto_init"] = "true"
+            });
+            response = await SendAsync("user/repos", token, form);
+        }
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException("无法访问指定的 Gitee 私有仓库，请检查仓库名称及权限。");
+            var repo = await ReadResponseAsync(response);
+            if (!IsPrivateRepository(repo, target.User, target.Repo))
+                throw new InvalidOperationException("无法确认目标为本人私有仓库，已停止同步。");
+        }
+    }
+
+    internal static bool IsPrivateRepository(JsonElement repo, string user, string name) =>
+        Matches(repo, "path", name) && repo.TryGetProperty("owner", out var owner) &&
+        Matches(owner, "login", user) && repo.TryGetProperty("private", out var isPrivate) &&
+        isPrivate.ValueKind == JsonValueKind.True;
 
     public async Task<SyncResult> ManualSyncAsync()
     {
-        if (!_configService.SyncEnabled)
+        try
         {
-            return SyncResult.Fail("同步未启用，请先在设置中开启。", string.Empty);
-        }
-
-        if (!_authService.IsLoggedIn)
-        {
-            return SyncResult.Fail("请先登录账号再执行同步。", string.Empty);
-        }
-
-        var token = _authService.ReadToken();
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            return SyncResult.Fail("未检测到访问令牌，请重新登录。", string.Empty);
-        }
-
-        return await RunSyncWithRetryAsync(token.Trim());
-    }
-
-    private async Task<SyncResult> RunSyncWithRetryAsync(string token)
-    {
-        Exception? lastError = null;
-
-        for (var attempt = 1; attempt <= 3; attempt++)
-        {
-            try
+            var libraries = _config.Libraries.Where(l => l.SyncEnabled).Select(l =>
+                new LibraryInfo { Id = l.Id, Name = l.Name, Path = l.Path, SyncEnabled = true }).ToArray();
+            if (libraries.Length == 0)
+                return SyncResult.Fail("尚未选择笔记库，请先在设置中授权需要同步的库。", string.Empty);
+            void EnsureSelected()
             {
-                return await RunSyncAsync(token);
-            }
-            catch (IOException ex)
-            {
-                lastError = ex;
-                await Task.Delay(200 * attempt);
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                lastError = ex;
-                await Task.Delay(200 * attempt);
-            }
-            catch (HttpRequestException ex)
-            {
-                lastError = ex;
-                await Task.Delay(200 * attempt);
-            }
-            catch (InvalidOperationException ex)
-            {
-                lastError = ex;
-                await Task.Delay(200 * attempt);
-            }
-        }
-
-        var identity = ResolveRepoIdentity();
-        var cache = GetCacheDirectory(identity.UserId, identity.RepoName);
-        return SyncResult.Fail($"同步失败：{lastError?.Message ?? "未知错误"}", cache);
-    }
-
-    private async Task<SyncResult> RunSyncAsync(string token)
-    {
-        var identity = ResolveRepoIdentity();
-        if (string.IsNullOrWhiteSpace(identity.UserId) || string.IsNullOrWhiteSpace(identity.RepoName))
-        {
-            return SyncResult.Fail("同步配置不完整，请检查账号和仓库配置。", string.Empty);
-        }
-
-        await EnsureRemoteRepositoryExistsAsync(identity.UserId, identity.RepoName, token);
-
-        var cacheDir = GetCacheDirectory(identity.UserId, identity.RepoName);
-        var remoteUrl = BuildRemoteUrl(identity.UserId, identity.RepoName, null, withToken: false);
-        var remoteUrlWithToken = BuildRemoteUrl(identity.UserId, identity.RepoName, token, withToken: true);
-
-        EnsureGitInstalled(token);
-        EnsureRepositoryReady(cacheDir, remoteUrl, remoteUrlWithToken, token);
-
-        var branch = DetermineSyncBranch(cacheDir, remoteUrlWithToken, _configService.SyncBranch, token);
-        PullLatest(cacheDir, remoteUrlWithToken, branch, token);
-
-        var repoDataRoot = Path.Combine(cacheDir, "users", identity.UserId, "libraries");
-        Directory.CreateDirectory(repoDataRoot);
-
-        var stats = SyncAllLibraries(repoDataRoot);
-        CommitAndPush(cacheDir, remoteUrlWithToken, branch, stats, token);
-
-        var status = $"同步完成：推送 {stats.Pushed}，拉取 {stats.Pulled}，冲突 {stats.Conflicts}，跳过 {stats.Skipped}";
-        return stats.Errors.Count == 0
-            ? SyncResult.Ok(status, cacheDir)
-            : SyncResult.Fail($"{status}；异常 {stats.Errors.Count} 项（{string.Join(" | ", stats.Errors)}）", cacheDir);
-    }
-
-    private async Task EnsureRemoteRepositoryExistsAsync(string userId, string repoName, string token)
-    {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-
-        var getUrl = $"https://gitee.com/api/v5/repos/{userId}/{repoName}?access_token={Uri.EscapeDataString(token)}";
-        using var getResp = await client.GetAsync(getUrl);
-        if (getResp.IsSuccessStatusCode)
-        {
-            EnsurePrivateRepository(await getResp.Content.ReadAsStringAsync());
-            return;
-        }
-
-        if (getResp.StatusCode != HttpStatusCode.NotFound)
-        {
-            var body = await getResp.Content.ReadAsStringAsync();
-            throw new HttpRequestException($"检查仓库失败：{TrimBody(body)}");
-        }
-
-        var createUrl = "https://gitee.com/api/v5/user/repos";
-        var form = new Dictionary<string, string>
-        {
-            ["access_token"] = token,
-            ["name"] = repoName,
-            ["private"] = "true",
-            ["auto_init"] = "true",
-            ["description"] = "FlashNote sync repository"
-        };
-
-        using var postResp = await client.PostAsync(createUrl, new FormUrlEncodedContent(form));
-        if (postResp.IsSuccessStatusCode)
-        {
-            EnsurePrivateRepository(await postResp.Content.ReadAsStringAsync());
-            return;
-        }
-
-        var postBody = await postResp.Content.ReadAsStringAsync();
-        throw new HttpRequestException($"创建仓库失败：{TrimBody(postBody)}");
-    }
-
-    private static void EnsurePrivateRepository(string response)
-    {
-        using var repo = JsonDocument.Parse(response);
-        if (!repo.RootElement.TryGetProperty("private", out var isPrivate) ||
-            isPrivate.ValueKind != JsonValueKind.True)
-        {
-            throw new InvalidOperationException("无法确认目标仓库为私有仓库，已停止同步以保护笔记。");
-        }
-    }
-
-    private SyncStats SyncAllLibraries(string repoDataRoot)
-    {
-        var totalPushed = 0;
-        var totalPulled = 0;
-        var totalConflicts = 0;
-        var totalSkipped = 0;
-        var errors = new List<string>();
-
-        foreach (var library in _configService.Libraries)
-        {
-            try
-            {
-                var stats = SyncLibrary(library, repoDataRoot);
-                totalPushed += stats.Pushed;
-                totalPulled += stats.Pulled;
-                totalConflicts += stats.Conflicts;
-                totalSkipped += stats.Skipped;
-            }
-            catch (Exception ex)
-            {
-                errors.Add($"{library.Name}: {ex.Message}");
-            }
-        }
-
-        return new SyncStats(totalPushed, totalPulled, totalConflicts, totalSkipped, errors);
-    }
-
-    private static LibrarySyncStats SyncLibrary(LibraryInfo library, string repoDataRoot)
-    {
-        var localNotesDir = Path.Combine(library.Path, "Notes");
-        var localConflictDir = Path.Combine(library.Path, "conflicts");
-        var remoteLibraryDir = Path.Combine(repoDataRoot, library.Id);
-        var remoteNotesDir = Path.Combine(remoteLibraryDir, "notes");
-        var remoteConflictDir = Path.Combine(remoteLibraryDir, "conflicts");
-
-        Directory.CreateDirectory(localNotesDir);
-        Directory.CreateDirectory(localConflictDir);
-        Directory.CreateDirectory(remoteNotesDir);
-        Directory.CreateDirectory(remoteConflictDir);
-
-        var localMap = LoadSnapshots(localNotesDir);
-        var remoteMap = LoadSnapshots(remoteNotesDir);
-
-        var pushed = 0;
-        var pulled = 0;
-        var conflicts = 0;
-        var skipped = 0;
-
-        var allIds = new HashSet<string>(localMap.Keys, StringComparer.OrdinalIgnoreCase);
-        allIds.UnionWith(remoteMap.Keys);
-
-        foreach (var id in allIds)
-        {
-            var hasLocal = localMap.TryGetValue(id, out var local);
-            var hasRemote = remoteMap.TryGetValue(id, out var remote);
-
-            if (hasLocal && !hasRemote)
-            {
-                CopyWithRetry(local!.FilePath, Path.Combine(remoteNotesDir, $"{id}.md"), overwrite: true);
-                pushed++;
-                continue;
+                if (libraries.Any(lib => !_config.Libraries.Any(l => l.SyncEnabled && l.Id == lib.Id &&
+                        l.Path == lib.Path && l.Name == lib.Name)))
+                    throw new InvalidOperationException("笔记库同步授权已变化，请重新确认后同步。");
             }
 
-            if (!hasLocal && hasRemote)
+            return await WithRepositoryAsync(true, async (target, repo, path, checkAccess) =>
             {
-                CopyWithRetry(remote!.FilePath, Path.Combine(localNotesDir, $"{id}.md"), overwrite: true);
-                pulled++;
-                continue;
-            }
-
-            if (local == null || remote == null)
-            {
-                skipped++;
-                continue;
-            }
-
-            if (local.ContentHash == remote.ContentHash)
-            {
-                skipped++;
-                continue;
-            }
-
-            var freshness = CompareFreshness(local, remote);
-            if (freshness > 0)
-            {
-                BackupIfExists(remote.FilePath, Path.Combine(remoteConflictDir, BuildConflictFileName(id, "remote")));
-                CopyWithRetry(local.FilePath, remote.FilePath, overwrite: true);
-                conflicts++;
-                pushed++;
-                continue;
-            }
-
-            if (freshness < 0)
-            {
-                BackupIfExists(local.FilePath, Path.Combine(localConflictDir, BuildConflictFileName(id, "local")));
-                CopyWithRetry(remote.FilePath, local.FilePath, overwrite: true);
-                conflicts++;
-                pulled++;
-                continue;
-            }
-
-            BackupIfExists(remote.FilePath, Path.Combine(remoteConflictDir, BuildConflictFileName(id, "remote")));
-            BackupIfExists(local.FilePath, Path.Combine(localConflictDir, BuildConflictFileName(id, "local")));
-            CopyWithRetry(local.FilePath, remote.FilePath, overwrite: true);
-            conflicts++;
-            pushed++;
-        }
-
-        return new LibrarySyncStats(pushed, pulled, conflicts, skipped);
-    }
-
-    private static Dictionary<string, NoteSnapshot> LoadSnapshots(string dir)
-    {
-        var map = new Dictionary<string, NoteSnapshot>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var file in Directory.GetFiles(dir, "*.md", SearchOption.TopDirectoryOnly))
-        {
-            try
-            {
-                var snapshot = ReadSnapshot(file);
-                if (snapshot == null)
+                var batch = new SyncFiles(_config.ConfigDirectory, target.Url, target.Branch);
+                try
                 {
-                    continue;
+                    await WithFilesAsync(() => batch.Merge(libraries, path));
                 }
-
-                if (!map.TryGetValue(snapshot.Id, out var existing) || CompareFreshness(snapshot, existing) >= 0)
+                finally
                 {
-                    map[snapshot.Id] = snapshot;
+                    // 即便推送失败，也要让已经写入磁盘的远端修改立即可见。
+                    if (batch.LocalChanged) LocalFilesChanged?.Invoke();
+                }
+                checkAccess();
+                await repo.PublishAsync(target.Root, checkAccess);
+                // 只有远端已确认，才可推进基准。重试总是从最新快照重算未推送的更改。
+                await WithFilesAsync(batch.SaveState);
+                return new SyncResult(batch.Conflicts == 0 && batch.Missing == 0, batch.Summary, target.Url);
+            }, EnsureSelected);
+        }
+        catch (Exception ex)
+        {
+            return SyncResult.Fail(SafeMessage(ex), string.Empty);
+        }
+    }
+
+    public async Task<IReadOnlyList<CloudLibrary>> ListCloudLibrariesAsync()
+    {
+        try
+        {
+            return await WithRepositoryAsync(false, (_, _, path, _) => Task.Run(() => SyncFiles.ListLibraries(path)));
+        }
+        catch (Exception ex) { throw new InvalidOperationException(SafeMessage(ex)); }
+    }
+
+    private async Task<T> WithRepositoryAsync<T>(bool write,
+        Func<Target, SyncGit, string, Action, Task<T>> action, Action? ensureSelected = null)
+    {
+        var target = Current;
+        await _syncGate.WaitAsync();
+        try
+        {
+            EnsureCurrent(target);
+            var token = _auth.ReadToken();
+            if (string.IsNullOrWhiteSpace(token) || target.Url.Contains(token, StringComparison.Ordinal) ||
+                target.Branch.Contains(token, StringComparison.Ordinal))
+                throw new InvalidOperationException("账户或仓库信息无效，请仅在令牌框中输入令牌。");
+            for (int attempt = 0; ; attempt++)
+            {
+                CheckAccess();
+                try
+                {
+                    await CheckRepositoryAsync(target, token, write);
+                    CheckAccess();
+                    var temp = Directory.CreateTempSubdirectory("FlashNote-");
+                    try
+                    {
+                        var repo = new SyncGit(temp.FullName, target.Url, target.Branch, target.User, token);
+                        await repo.PrepareAsync();
+                        CheckAccess();
+                        return await action(target, repo, Path.Combine(temp.FullName, target.Root), CheckAccess);
+                    }
+                    finally
+                    {
+                        try { await Task.Run(() => DeleteWorkspace(temp)); }
+                        catch (IOException) { /* A locked temp file must not mask a failed push. */ }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                }
+                catch (Exception ex) when (attempt == 0 && ex is TransientFailure or TimeoutException)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2));
                 }
             }
-            catch
+
+            void CheckAccess()
             {
-                // skip invalid files
+                EnsureCurrent(target);
+                ensureSelected?.Invoke();
+                if (_auth.ReadToken() != token)
+                    throw new InvalidOperationException("账户凭据已更新，请重新同步。");
             }
         }
-
-        return map;
+        finally { _syncGate.Release(); }
     }
 
-    private static NoteSnapshot? ReadSnapshot(string file)
+    private static void DeleteWorkspace(DirectoryInfo directory)
     {
-        var content = File.ReadAllText(file, Encoding.UTF8);
-        if (string.IsNullOrWhiteSpace(content))
+        if (!directory.Exists || LibraryIO.IsLink(directory.FullName)) return;
+        foreach (var file in directory.EnumerateFiles("*", new EnumerationOptions
         {
-            return null;
-        }
-
-        var id = Path.GetFileNameWithoutExtension(file);
-        var version = 1;
-        var updatedAt = File.GetLastWriteTime(file);
-
-        var lines = content.Replace("\r\n", "\n").Split('\n');
-        if (lines.Length >= 3 && lines[0].Trim() == "---")
-        {
-            for (var i = 1; i < lines.Length; i++)
-            {
-                var line = lines[i].Trim();
-                if (line == "---")
-                {
-                    break;
-                }
-
-                var parts = lines[i].Split(new[] { ':' }, 2);
-                if (parts.Length != 2)
-                {
-                    continue;
-                }
-
-                var key = parts[0].Trim().ToLowerInvariant();
-                var value = parts[1].Trim();
-
-                switch (key)
-                {
-                    case "id":
-                        if (!string.IsNullOrWhiteSpace(value)) id = value;
-                        break;
-                    case "version":
-                        if (int.TryParse(value, out var v) && v > 0) version = v;
-                        break;
-                    case "updated":
-                        if (DateTime.TryParse(value, out var u)) updatedAt = u;
-                        break;
-                }
-            }
-        }
-
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
-        return new NoteSnapshot(id, file, version, updatedAt, hash);
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false
+        }))
+            if (file.IsReadOnly) file.IsReadOnly = false;
+        directory.Delete(true);
     }
 
-    private static int CompareFreshness(NoteSnapshot left, NoteSnapshot right)
+    private void EnsureCurrent(Target target)
     {
-        var versionCompare = left.Version.CompareTo(right.Version);
-        if (versionCompare != 0)
-        {
-            return versionCompare;
-        }
-
-        return left.UpdatedAt.CompareTo(right.UpdatedAt);
+        if (!_config.SyncEnabled) throw new InvalidOperationException("同步未启用，请先在设置中开启。");
+        if (!_auth.IsLoggedIn || Current != target)
+            throw new InvalidOperationException("同步配置或登录状态已变化，请重新确认后同步。");
     }
 
-    private static string BuildConflictFileName(string id, string side)
+    private static string SafeMessage(Exception ex) => ex switch
     {
-        return $"{id}_{DateTime.Now:yyyyMMddHHmmssfff}_{side}.md";
-    }
+        InvalidOperationException or TimeoutException => ex.Message,
+        UnauthorizedAccessException => "无法访问同步文件，请检查目录权限。",
+        IOException or InvalidDataException or JsonException => "同步文件无法读取或格式异常，请检查笔记库、链接及磁盘空间。",
+        _ => "同步未完成，请检查网络、分支和笔记库后重试。"
+    };
 
-    private static void BackupIfExists(string source, string backup)
+    private static async Task WithFilesAsync(Action action)
     {
-        if (!File.Exists(source))
-        {
-            return;
-        }
-
-        var dir = Path.GetDirectoryName(backup);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        CopyWithRetry(source, backup, overwrite: true);
+        await LibraryIO.Gate.WaitAsync();
+        try { await Task.Run(action); }
+        finally { LibraryIO.Gate.Release(); }
     }
 
-    private static void CopyWithRetry(string source, string destination, bool overwrite)
+    public async Task<IReadOnlyList<SyncConflict>> GetConflictsAsync(LibraryInfo library)
     {
-        var dir = Path.GetDirectoryName(destination);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        Exception? lastError = null;
-        for (var attempt = 1; attempt <= 3; attempt++)
-        {
-            try
-            {
-                File.Copy(source, destination, overwrite);
-                return;
-            }
-            catch (IOException ex)
-            {
-                lastError = ex;
-                Thread.Sleep(120 * attempt);
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                lastError = ex;
-                Thread.Sleep(120 * attempt);
-            }
-        }
-
-        throw new IOException($"文件复制失败: {source} -> {destination}", lastError);
+        IReadOnlyList<SyncConflict> items = Array.Empty<SyncConflict>();
+        await WithConflictStateAsync(library, state => items = state.ListConflicts(library));
+        return items;
     }
 
-    private void EnsureGitInstalled(string token)
+    public async Task ResolveConflictAsync(LibraryInfo library, SyncConflict conflict, bool keepRemote)
     {
-        var result = RunProcess("git", "--version", null, token);
-        if (result.ExitCode != 0)
-        {
-            throw new InvalidOperationException("未检测到 git，请先安装 Git。\n" + result.Error);
-        }
+        await WithConflictStateAsync(library, state => state.Resolve(library, conflict, keepRemote));
+        if (keepRemote) LocalFilesChanged?.Invoke();
     }
 
-    private void EnsureRepositoryReady(string cacheDir, string remoteUrl, string remoteUrlWithToken, string token)
+    private async Task WithConflictStateAsync(LibraryInfo library, Action<SyncFiles> action)
     {
-        if (!Directory.Exists(Path.Combine(cacheDir, ".git")))
+        await _syncGate.WaitAsync();
+        try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(cacheDir) ?? _configService.ConfigDirectory);
-            var cloneResult = RunProcess("git", $"clone \"{remoteUrlWithToken}\" \"{cacheDir}\"", null, token, timeoutMs: 120000);
-            if (cloneResult.ExitCode != 0)
-            {
-                throw new InvalidOperationException("克隆仓库失败：" + cloneResult.Error);
-            }
-
-            RunProcess("git", $"remote set-url origin \"{remoteUrl}\"", cacheDir, token);
-            return;
+            var target = Current;
+            var state = new SyncFiles(_config.ConfigDirectory, target.Url, target.Branch);
+            if (!_config.Libraries.Any(l => l.Id == library.Id && l.Path == library.Path))
+                throw new InvalidOperationException("笔记库已切换，请重新打开。");
+            await WithFilesAsync(() => action(state));
         }
-
-        var setResult = RunProcess("git", $"remote set-url origin \"{remoteUrl}\"", cacheDir, token);
-        if (setResult.ExitCode != 0)
-        {
-            throw new InvalidOperationException("设置远端地址失败：" + setResult.Error);
-        }
+        catch (Exception ex) { throw new InvalidOperationException(SafeMessage(ex)); }
+        finally { _syncGate.Release(); }
     }
-
-    private string DetermineSyncBranch(string cacheDir, string remoteUrlWithToken, string configuredBranch, string token)
-    {
-        var preferred = string.IsNullOrWhiteSpace(configuredBranch) ? string.Empty : configuredBranch.Trim();
-        if (!string.IsNullOrWhiteSpace(preferred))
-        {
-            var hasPreferred = RunProcess("git", $"ls-remote --heads \"{remoteUrlWithToken}\" {preferred}", cacheDir, token);
-            if (hasPreferred.ExitCode == 0 && !string.IsNullOrWhiteSpace(hasPreferred.Output))
-            {
-                return preferred;
-            }
-        }
-
-        var symref = RunProcess("git", $"ls-remote --symref \"{remoteUrlWithToken}\" HEAD", cacheDir, token);
-        if (symref.ExitCode == 0)
-        {
-            foreach (var line in symref.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var trimmed = line.Trim();
-                if (!trimmed.StartsWith("ref:", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var parts = trimmed.Split('\t');
-                if (parts.Length < 2)
-                {
-                    continue;
-                }
-
-                var refName = parts[0].Replace("ref:", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
-                if (refName.StartsWith("refs/heads/", StringComparison.OrdinalIgnoreCase))
-                {
-                    return refName[11..];
-                }
-            }
-        }
-
-        return string.IsNullOrWhiteSpace(preferred) ? "master" : preferred;
-    }
-
-    private void PullLatest(string cacheDir, string remoteUrlWithToken, string branch, string token)
-    {
-        RunProcess("git", $"fetch \"{remoteUrlWithToken}\" {branch}", cacheDir, token, timeoutMs: 120000);
-        var checkout = RunProcess("git", $"checkout {branch}", cacheDir, token);
-        if (checkout.ExitCode != 0)
-        {
-            RunProcess("git", $"checkout -b {branch}", cacheDir, token);
-        }
-
-        RunProcess("git", $"pull --rebase \"{remoteUrlWithToken}\" {branch}", cacheDir, token, timeoutMs: 120000);
-    }
-
-    private void CommitAndPush(string cacheDir, string remoteUrlWithToken, string branch, SyncStats stats, string token)
-    {
-        var hasChanges = RunProcess("git", "status --porcelain", cacheDir, token);
-        if (hasChanges.ExitCode != 0)
-        {
-            throw new InvalidOperationException("检测仓库状态失败：" + hasChanges.Error);
-        }
-
-        if (string.IsNullOrWhiteSpace(hasChanges.Output))
-        {
-            return;
-        }
-
-        RunProcess("git", "config user.name \"FlashNote Sync\"", cacheDir, token);
-        RunProcess("git", "config user.email \"flashnote-sync@local\"", cacheDir, token);
-
-        var add = RunProcess("git", "add -A", cacheDir, token);
-        if (add.ExitCode != 0)
-        {
-            throw new InvalidOperationException("添加提交文件失败：" + add.Error);
-        }
-
-        var message = $"sync: {DateTime.Now:yyyy-MM-dd HH:mm:ss} p{stats.Pushed}-l{stats.Pulled}-c{stats.Conflicts}";
-        var commit = RunProcess("git", $"commit -m \"{message}\"", cacheDir, token);
-        if (commit.ExitCode != 0 && !commit.Output.Contains("nothing to commit", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException("提交失败：" + commit.Error);
-        }
-
-        var push = RunProcess("git", $"push \"{remoteUrlWithToken}\" HEAD:{branch}", cacheDir, token, timeoutMs: 120000);
-        if (push.ExitCode != 0)
-        {
-            throw new InvalidOperationException("推送失败：" + push.Error);
-        }
-    }
-
-    private ProcessResult RunProcess(string fileName, string arguments, string? workDir, string tokenToMask, int timeoutMs = 60000)
-    {
-        using var process = new Process();
-        process.StartInfo = new ProcessStartInfo
-        {
-            FileName = fileName,
-            Arguments = arguments,
-            WorkingDirectory = string.IsNullOrWhiteSpace(workDir) ? Environment.CurrentDirectory : workDir,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        process.Start();
-        var output = process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
-
-        if (!process.WaitForExit(timeoutMs))
-        {
-            try { process.Kill(entireProcessTree: true); } catch { }
-            return new ProcessResult(-1, string.Empty, "命令执行超时");
-        }
-
-        return new ProcessResult(
-            process.ExitCode,
-            SanitizeSensitive(output, tokenToMask),
-            SanitizeSensitive(error, tokenToMask));
-    }
-
-    private static string SanitizeSensitive(string text, string token)
-    {
-        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(token))
-        {
-            return text;
-        }
-
-        return text.Replace(token, "***", StringComparison.Ordinal);
-    }
-
-    private RepoIdentity ResolveRepoIdentity()
-    {
-        var configuredUrl = _configService.SyncRepositoryUrl;
-        if (TryParseRepoUrl(configuredUrl, out var userFromUrl, out var repoFromUrl))
-        {
-            return new RepoIdentity(userFromUrl, repoFromUrl);
-        }
-
-        var userId = _authService.CurrentUserId;
-        var repoName = string.IsNullOrWhiteSpace(_configService.SyncRepositoryName) ? "flash-note" : _configService.SyncRepositoryName;
-        return new RepoIdentity(userId, repoName);
-    }
-
-    private static bool TryParseRepoUrl(string? url, out string userId, out string repoName)
-    {
-        userId = string.Empty;
-        repoName = string.Empty;
-
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            return false;
-        }
-
-        var match = GiteeRepoRegex.Match(url.Trim());
-        if (!match.Success)
-        {
-            return false;
-        }
-
-        userId = match.Groups["user"].Value;
-        repoName = match.Groups["repo"].Value;
-        return !string.IsNullOrWhiteSpace(userId) && !string.IsNullOrWhiteSpace(repoName);
-    }
-
-    private string GetCacheDirectory(string userId, string repoName)
-    {
-        var safe = SanitizePathSegment($"{userId}_{repoName}");
-        return Path.Combine(_configService.ConfigDirectory, "sync-cache", safe);
-    }
-
-    private static string BuildRemoteUrl(string userId, string repoName, string? token, bool withToken)
-    {
-        if (!withToken)
-        {
-            return $"https://gitee.com/{userId}/{repoName}.git";
-        }
-
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            throw new InvalidOperationException("构建鉴权 URL 失败：缺少 Token。");
-        }
-
-        var escapedUser = Uri.EscapeDataString(userId);
-        var escapedToken = Uri.EscapeDataString(token);
-        return $"https://{escapedUser}:{escapedToken}@gitee.com/{userId}/{repoName}.git";
-    }
-
-    private static string SanitizePathSegment(string value)
-    {
-        foreach (var ch in Path.GetInvalidFileNameChars())
-        {
-            value = value.Replace(ch, '_');
-        }
-
-        return value;
-    }
-
-    private static string TrimBody(string body)
-    {
-        if (string.IsNullOrWhiteSpace(body))
-        {
-            return "<empty>";
-        }
-
-        return body.Length <= 160 ? body : body[..160] + "...";
-    }
-
-    private sealed record NoteSnapshot(string Id, string FilePath, int Version, DateTime UpdatedAt, string ContentHash);
-    private readonly record struct LibrarySyncStats(int Pushed, int Pulled, int Conflicts, int Skipped);
-    private readonly record struct SyncStats(int Pushed, int Pulled, int Conflicts, int Skipped, List<string> Errors);
-    private readonly record struct ProcessResult(int ExitCode, string Output, string Error);
-    private readonly record struct RepoIdentity(string UserId, string RepoName);
 }
+
+public sealed record CloudLibrary(string Id, string Name);
+public sealed record SyncConflict(string FileName, string LocalFile, string RemoteFile, string LocalHash, string RemoteHash);
 
 public readonly record struct SyncResult(bool Success, string Message, string RemoteRoot)
 {

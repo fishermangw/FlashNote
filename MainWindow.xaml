@@ -19,7 +19,7 @@
         <helpers:TagVisibilityConverter x:Key="TagVisibilityConverter"/>
         <helpers:TagColorConverter x:Key="TagColorConverter"/>
         
-        <Style x:Key="DateButtonStyle" TargetType="RadioButton">
+        <Style x:Key="DateButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource SecondaryText}"/>
             <Setter Property="FontSize" Value="12"/>
@@ -28,16 +28,11 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="RadioButton">
+                    <ControlTemplate TargetType="Button">
                         <Border x:Name="Border" Background="{TemplateBinding Background}" CornerRadius="6" Padding="10,4">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Border" Property="Background" Value="{DynamicResource HoverBackground}"/>
-                                <Setter Property="Foreground" Value="{DynamicResource SelectedBorder}"/>
-                                <Setter Property="FontWeight" Value="Bold"/>
-                            </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
                             </Trigger>
@@ -47,12 +42,6 @@
             </Setter>
         </Style>
     </Window.Resources>
-
-    <!-- 移除 XAML 中的 DataContext，改由 App.xaml.cs 注入 -->
-    <!-- <Window.DataContext>
-        <vm:MainViewModel x:Name="ViewModel"/>
-    </Window.DataContext> -->
-
 
     <Grid>
         <Border x:Name="Dimmer" Background="#4C000000" MouseLeftButtonDown="OnBackgroundClicked"/>
@@ -77,9 +66,6 @@
                     <RowDefinition Height="Auto"/> 
                 </Grid.RowDefinitions>
 
-                <!-- Pending Image Preview Removed for Multi-Image Support -->
-                <!-- <Border Grid.Row="0" ... /> -->
-
                 <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions>
 
@@ -97,10 +83,10 @@
                              AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="200"
                              Foreground="{DynamicResource PrimaryText}"
                              CaretBrush="#FFD700"
-                             VerticalScrollBarVisibility="Hidden"
+                             VerticalScrollBarVisibility="Auto"
                              PreviewKeyDown="InputBox_PreviewKeyDown"/>
                     
-                    <TextBlock Grid.Column="1" Text="What's on your mind..." 
+                    <TextBlock Grid.Column="1" Text="记下此刻的想法…"
                                FontSize="22" Foreground="{DynamicResource SecondaryText}" 
                                IsHitTestVisible="False" VerticalAlignment="Top" Margin="2,2,0,0">
                         <TextBlock.Style>
@@ -123,14 +109,17 @@
                     </Grid.ColumnDefinitions>
                     
                     <StackPanel Orientation="Horizontal">
-                        <RadioButton Content="☼ 今天" GroupName="DateGroup"
+                        <Button Content="☼ 今天"
                                      Command="{Binding SetTodayCommand}"
                                      Style="{StaticResource DateButtonStyle}"/>
-                        <RadioButton Content="☽ 明天" GroupName="DateGroup"
+                        <Button Content="☽ 明天"
                                      Command="{Binding SetTomorrowCommand}"
                                      Style="{StaticResource DateButtonStyle}"/>
+                        <TextBlock Text="{Binding ReminderPreview}" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource SelectedBorder}" FontSize="12" MaxWidth="240"
+                                   TextTrimming="CharacterEllipsis" ToolTip="{Binding ReminderPreview}"/>
                     </StackPanel>
-                    
+
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="{Binding SelectedDateText}" Foreground="{DynamicResource SecondaryText}" 
                                    VerticalAlignment="Center" Margin="0,0,5,0" FontSize="12"/>
@@ -147,9 +136,9 @@
                 <Border Grid.Row="3" Margin="0,15" BorderBrush="{DynamicResource SeparatorBrush}" BorderThickness="0,1,0,0"/>
 
                 <StackPanel Grid.Row="4">
-                    <TextBlock Text="TASKS" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SecondaryText}" Margin="0,0,0,8" Opacity="0.6"/>
+                    <TextBlock Text="今日待办" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SecondaryText}" Margin="0,0,0,8" Opacity="0.6"/>
                     <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly" CanContentScroll="True">
-                        <ItemsControl ItemsSource="{Binding Notes}">
+                        <ItemsControl ItemsSource="{Binding RecentNotes}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Grid Margin="0,3">
@@ -176,9 +165,14 @@
                         </ItemsControl>
                     </ScrollViewer>
                     
-                    <TextBlock Text="Shift+Enter 换行，Enter 发送" 
-                               Foreground="{DynamicResource SecondaryText}" FontSize="10" 
-                               HorizontalAlignment="Right" Margin="0,10,0,0" Opacity="0.4"/>
+                    <DockPanel Margin="0,10,0,0">
+                        <TextBlock Text="Shift+Enter 换行，Enter 保存，Esc 隐藏"
+                                   Foreground="{DynamicResource SecondaryText}" FontSize="12"
+                                   VerticalAlignment="Center"/>
+                        <Button Content="保存" Command="{Binding SubmitCommand}" HorizontalAlignment="Right"
+                                Padding="16,5" Background="{DynamicResource HoverBackground}"
+                                Foreground="{DynamicResource PrimaryText}" BorderThickness="0" Cursor="Hand"/>
+                    </DockPanel>
                 </StackPanel>
 
             </Grid>

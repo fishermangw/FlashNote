@@ -1,568 +1,371 @@
 using System;
-using System.Collections.ObjectModel;
-using System.ComponentModel;
-using System.Runtime.CompilerServices;
-using System.Windows.Input;
-using System.Threading.Tasks;
-using System.Threading;
-using System.Linq;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Text.RegularExpressions;
-using System.Windows.Forms;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
 using FlashNote.Models;
 using FlashNote.Services;
+using Forms = System.Windows.Forms;
 
 namespace FlashNote.ViewModels;
 
-public class ViewModelBase : INotifyPropertyChanged
-{
-    public event PropertyChangedEventHandler? PropertyChanged;
-    protected void OnPropertyChanged([CallerMemberName] string? name = null) => 
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
-}
+public enum SortMode { PinnedFirst, TargetDate, CreatedDate }
 
-public enum SortMode
+public sealed class RelayCommand(Action<object?> execute) : ICommand
 {
-    PinnedFirst,  // 置顶优先（默认）
-    TargetDate,   // 目标时间
-    CreatedDate   // 创建时间
-}
-
-public class RelayCommand : ICommand
-{
-    private readonly Action<object?> _execute;
-    public RelayCommand(Action<object?> execute) => _execute = execute;
     public event EventHandler? CanExecuteChanged { add { } remove { } }
     public bool CanExecute(object? parameter) => true;
-    public void Execute(object? parameter) => _execute(parameter);
+    public void Execute(object? parameter) => execute(parameter);
 }
 
-public class MainViewModel : ViewModelBase
+public sealed class MainViewModel : INotifyPropertyChanged
 {
-    private IDataService _dataService;
-    private ITagService _tagService;
-    private readonly ConfigService _configService;
-
-    private string _inputText = "";
-    private string _searchText = "";
-    // private string _pendingImageName = ""; // Removed
-    private string _currentCategory = "全部"; 
-
-    private DateTime? _selectedDate; 
-    private static string _lastUsedTag = ""; 
-    private DateTime? _currentFilterDate = null;
-    private NoteModel? _editingNote;
-    private SortMode _sortMode = SortMode.PinnedFirst;
-    
-    // 防止重复提交标志
-    private bool _isSubmitting = false;
-    private int _notesLoadVersion = 0;
+    private readonly IDataService _data;
+    private readonly ConfigService _config;
+    private readonly DispatcherTimer _draftTimer = new() { Interval = TimeSpan.FromMilliseconds(550) };
+    private string _libraryId = "";
+    private string _inputText = "", _searchText = "", _lastTag = "";
+    private DateTime? _selectedDate, _reminder;
+    private int _refreshVersion;
+    private bool _draftDirty;
+    private string? _deletedId;
+    private string _status = "";
+    private string _category = "全部";
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Changed([CallerMemberName] string? key = null) => PropertyChanged?.Invoke(this, new(key));
 
     public event Action? RequestClose;
-    public event Action? QuickNoteSubmitted;
-
-    public MainViewModel(IDataService dataService, ITagService tagService, ConfigService configService)
-    {
-        _dataService = dataService;
-        _tagService = tagService;
-        _configService = configService;
-        Notes = new ObservableCollection<NoteModel>();
-        RecentNotes = new ObservableCollection<NoteModel>(); 
-        Categories = new ObservableCollection<string>();
-        
-        SubmitCommand = new RelayCommand(async _ => await SubmitAsync());
-        DeleteCommand = new RelayCommand(async p => await DeleteAsync(p));
-        CopyCommand = new RelayCommand(p => CopyAsync(p));
-        TogglePinCommand = new RelayCommand(async p => await TogglePinAsync(p));
-        StartEditCommand = new RelayCommand(p => StartEdit(p));
-        SaveEditCommand = new RelayCommand(async _ => await SaveEditAsync());
-        CancelEditCommand = new RelayCommand(_ => CancelEdit());
-        // RemovePendingImageCommand = new RelayCommand(_ => RemovePendingImage());
-        ChangeCategoryCommand = new RelayCommand(p => ChangeCategory(p as string));
-
-        OpenStickyNoteCommand = new RelayCommand(p => OpenStickyNote(p));
-        MarkAsDoneCommand = new RelayCommand(async p => await SetDoneStatusAsync(p, true)); 
-        MarkAsUndoneCommand = new RelayCommand(async p => await SetDoneStatusAsync(p, false));
-        FilterByDateCommand = new RelayCommand(p => FilterByDate(p as DateTime?));
-        ChangeSortModeCommand = new RelayCommand(_ => ChangeSortMode());
-        
-        // 【优化】统一通过 Setter 触发逻辑
-        SetTodayCommand = new RelayCommand(_ => SelectedDate = DateTime.Today);
-        SetTomorrowCommand = new RelayCommand(_ => SelectedDate = DateTime.Today.AddDays(1));
-
-        // Phase 1 Commands
-        AddNewNoteCommand = new RelayCommand(async _ => await AddNewNoteAsync());
-        IncreaseFontSizeCommand = new RelayCommand(_ => NoteFontSize = Math.Min(NoteFontSize + 2, 30));
-        DecreaseFontSizeCommand = new RelayCommand(_ => NoteFontSize = Math.Max(NoteFontSize - 2, 10));
-        AddFolderPathCommand = new RelayCommand(async p => await AddFolderPathAsync(p));
-        OpenFolderPathCommand = new RelayCommand(p => OpenFolderPath(p));
-        ClearFolderPathCommand = new RelayCommand(async p => await ClearFolderPathAsync(p));
-
-        NoteFontSize = _configService.NoteFontSize;
-
-        _ = RefreshDataAsync();
-    }
-
-
-    public ObservableCollection<NoteModel> Notes { get; }
-    public ObservableCollection<NoteModel> RecentNotes { get; } 
-    public ObservableCollection<string> Categories { get; }
-
+    public bool IsSubmitting { get; private set; }
+    public IReadOnlyList<NoteModel> Notes { get; private set; } = [];
+    public IReadOnlyList<NoteModel> RecentNotes { get; private set; } = [];
+    public IReadOnlyList<string> Categories { get; private set; } = [];
+    public string CurrentCategory { get => _category; private set { _category = value; Changed(); } }
+    public DateTime? CurrentFilterDate { get; private set; }
+    public SortMode CurrentSortMode { get; private set; }
+    public string SortModeText => CurrentSortMode switch { SortMode.TargetDate => "◷", SortMode.CreatedDate => "◎", _ => "▲" };
+    public double NoteFontSize => _config.NoteFontSize;
+    public bool CanUndo => _deletedId != null;
+    public string Status { get => _status; set { _status = value; Changed(); } }
     public string InputText
     {
         get => _inputText;
-        set { _inputText = value; OnPropertyChanged(); }
+        set { if (_inputText == value) return; _inputText = value ?? ""; Changed(); DraftChanged(); }
     }
-
     public DateTime? SelectedDate
     {
         get => _selectedDate;
-        set 
-        { 
-            if (_selectedDate != value)
-            {
-                _selectedDate = value; 
-                OnPropertyChanged(); 
-                OnPropertyChanged(nameof(SelectedDateText));
-                
-                // 【核心】只要选择了日期，且有内容，就尝试提交
-                if (value.HasValue)
-                {
-                    _ = TrySubmit();
-                }
-            }
-        }
-    }
-
-    // 尝试提交：只有当有内容时才提交
-    private async Task TrySubmit()
-    {
-        if (!string.IsNullOrWhiteSpace(InputText))
+        set
         {
-            await SubmitAsync();
+            if (_selectedDate == value) return;
+            _selectedDate = value;
+            Changed();
+            Changed(nameof(SelectedDateText));
+            DraftChanged();
+            if (value.HasValue && _config.SubmitOnDate && !string.IsNullOrWhiteSpace(InputText))
+                SubmitCommand.Execute(null);
         }
     }
-
-    public string SelectedDateText => SelectedDate.HasValue ? SelectedDate.Value.ToString("MM-dd") : "日期";
-
+    public string SelectedDateText => SelectedDate?.ToString("MM-dd") ?? "日期";
+    public string ReminderPreview => _reminder.HasValue ? $"提醒 · {_reminder:MM-dd HH:mm}" : "";
     public string SearchText
     {
         get => _searchText;
-        set 
-        { 
-            _searchText = value; 
-            OnPropertyChanged();
-            _ = LoadNotesAsync(value, CurrentCategory); 
-        }
-    }
-
-    public string CurrentCategory
-    {
-        get => _currentCategory;
-        set { _currentCategory = value; OnPropertyChanged(); }
-    }
-
-
-
-    public bool IsEditing => EditingNote != null;
-    public NoteModel? EditingNote 
-    { 
-        get => _editingNote;
-        set { _editingNote = value; OnPropertyChanged(); OnPropertyChanged(nameof(IsEditing)); }
-    }
-
-    private string _editContentCopy = "";
-    public string EditContentCopy
-    {
-        get => _editContentCopy;
-        set { _editContentCopy = value; OnPropertyChanged(); }
+        set { if (_searchText == value) return; _searchText = value ?? ""; Changed(); _ = RefreshAsync(true); }
     }
 
     public ICommand SubmitCommand { get; }
     public ICommand DeleteCommand { get; }
+    public ICommand RestoreCommand { get; }
+    public ICommand UndoCommand { get; }
+    public ICommand HistoryCommand { get; }
     public ICommand CopyCommand { get; }
     public ICommand TogglePinCommand { get; }
-    public ICommand StartEditCommand { get; }
-    public ICommand SaveEditCommand { get; }
-    public ICommand CancelEditCommand { get; }
-    // public ICommand RemovePendingImageCommand { get; }
-    public ICommand ChangeCategoryCommand { get; }
-
-    public ICommand OpenStickyNoteCommand { get; }
     public ICommand MarkAsDoneCommand { get; }
     public ICommand MarkAsUndoneCommand { get; }
     public ICommand SetTodayCommand { get; }
     public ICommand SetTomorrowCommand { get; }
-    public ICommand FilterByDateCommand { get; }
+    public ICommand ChangeCategoryCommand { get; }
     public ICommand ChangeSortModeCommand { get; }
-    
-    public SortMode CurrentSortMode
-    {
-        get => _sortMode;
-        set { _sortMode = value; OnPropertyChanged(); OnPropertyChanged(nameof(SortModeText)); }
-    }
-    
-    public string SortModeText => _sortMode switch
-    {
-        SortMode.PinnedFirst => "▲",
-        SortMode.TargetDate => "◷",
-        SortMode.CreatedDate => "◎",
-        _ => "▲"
-    };
-    
-    private void ChangeSortMode()
-    {
-        CurrentSortMode = _sortMode switch
-        {
-            SortMode.PinnedFirst => SortMode.TargetDate,
-            SortMode.TargetDate => SortMode.CreatedDate,
-            SortMode.CreatedDate => SortMode.PinnedFirst,
-            _ => SortMode.PinnedFirst
-        };
-        _ = LoadNotesAsync(SearchText, CurrentCategory);
-    } 
-
-    private void FilterByDate(DateTime? date)
-    {
-        if (date == null) return;
-        if (_currentFilterDate == date) _currentFilterDate = null; 
-        else _currentFilterDate = date;
-        OnPropertyChanged(nameof(CurrentFilterDate)); // Notify for binding
-        _ = LoadNotesAsync(SearchText, CurrentCategory);
-    }
-
-    public DateTime? CurrentFilterDate => _currentFilterDate;
-
-    // --- Phase 1: Optimization Features ---
-
-    private double _noteFontSize = 13.0;
-    public double NoteFontSize
-    {
-        get => _noteFontSize;
-        set
-        {
-            _noteFontSize = value;
-            OnPropertyChanged();
-            _configService.NoteFontSize = value;
-            _configService.SaveConfig();
-        }
-    }
-
-    public ICommand AddNewNoteCommand { get; }
+    public ICommand FilterByDateCommand { get; }
     public ICommand IncreaseFontSizeCommand { get; }
     public ICommand DecreaseFontSizeCommand { get; }
     public ICommand AddFolderPathCommand { get; }
     public ICommand OpenFolderPathCommand { get; }
     public ICommand ClearFolderPathCommand { get; }
+    public ICommand SnoozeCommand { get; }
 
-    private async Task AddNewNoteAsync()
+    public MainViewModel(IDataService dataService, ConfigService configService)
     {
-        // 1. Create a new blank note
-        var newNote = new NoteModel
+        _data = dataService;
+        _config = configService;
+        _draftTimer.Tick += (_, _) => FlushDraft();
+        LoadDraft();
+        SubmitCommand = Command(_ => SubmitAsync());
+        DeleteCommand = Command(async n =>
         {
-            Content = "",
-            CreatedAt = DateTime.Now,
-            Category = "全部"
-        };
-
-        // 2. Save it
-        await _dataService.AddNoteAsync(newNote);
-
-        // 3. Refresh list
-        await RefreshDataAsync();
-
-        // 4. Find the note (it should be the first one since we just added it and default sort is usually by date or pin)
-        // Note: RefreshDataAsync might reorder things. Let's find it by ID if possible, but ID is generated by DB.
-        // For simplicity, we can assume it's in the list.
-        // Actually, let's just use the object we created if we don't need the ID immediately, 
-        // but for opening a StickyNote, we might need a persisted ID if we update it.
-        // The DataService.AddNoteAsync (SQLite) usually updates the ID of the object.
-        
-        // 5. Open it in StickyNoteWindow
-        OpenStickyNote(newNote, true); // Open in Edit Mode
-    }
-
-    private async Task AddFolderPathAsync(object? parameter)
-    {
-        if (parameter is not NoteModel note) return;
-
-        using var dialog = new FolderBrowserDialog
-        {
-            Description = "选择要关联的文件夹",
-            UseDescriptionForTitle = true,
-            ShowNewFolderButton = true,
-            InitialDirectory = string.IsNullOrWhiteSpace(note.LinkedFolderPath) ? string.Empty : note.LinkedFolderPath
-        };
-
-        if (dialog.ShowDialog() == DialogResult.OK)
-        {
-            note.LinkedFolderPath = dialog.SelectedPath;
-            await _dataService.UpdateNoteAsync(note);
-            await LoadNotesAsync(SearchText, CurrentCategory);
-        }
-    }
-
-    private void OpenFolderPath(object? parameter)
-    {
-        if (parameter is not NoteModel note || string.IsNullOrWhiteSpace(note.LinkedFolderPath)) return;
-        if (!System.IO.Directory.Exists(note.LinkedFolderPath)) return;
-
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = note.LinkedFolderPath,
-            UseShellExecute = true
+            if (n is not { IsDeleted: false }) return;
+            await _data.DeleteNoteAsync(n.Id);
+            if (!Current(n)) return;
+            SetUndo(n.Id);
+            Status = "已移到回收站，可撤销";
+            await RefreshAsync();
         });
-    }
-
-    private async Task ClearFolderPathAsync(object? parameter)
-    {
-        if (parameter is not NoteModel note || string.IsNullOrWhiteSpace(note.LinkedFolderPath)) return;
-        note.LinkedFolderPath = string.Empty;
-        await _dataService.UpdateNoteAsync(note);
-        await LoadNotesAsync(SearchText, CurrentCategory);
-    }
-
-    public void OpenStickyNote(object? parameter, bool startEditing = false)
-    {
-        if (parameter is NoteModel note)
+        RestoreCommand = Command(n => RestoreAsync(n?.Id));
+        UndoCommand = Command(_ => RestoreAsync(_deletedId));
+        HistoryCommand = Command(HistoryAsync);
+        CopyCommand = Command(n => { if (n != null) Clipboard.SetText(n.Content); return Task.CompletedTask; });
+        TogglePinCommand = Edit(n => n.IsPinned = !n.IsPinned);
+        MarkAsDoneCommand = Edit(n => n.IsDone = true);
+        MarkAsUndoneCommand = Edit(n => n.IsDone = false);
+        var snooze = Edit(n => { n.TargetDate = DateTime.Now.AddMinutes(10); n.IsDone = false; });
+        SnoozeCommand = new RelayCommand(p =>
         {
-            var mousePos = System.Windows.Forms.Cursor.Position;
-            var sticky = new StickyNoteWindow(note, _dataService, async () =>
-            {
-                await LoadNotesAsync();
-            });
-            sticky.Left = mousePos.X - 110;
-            sticky.Top = mousePos.Y - 20;
-            if (startEditing) 
-            {
-                sticky.IsEditing = true;
-            }
-            sticky.Show();
+            if (!_config.EnableReminders) { Status = "请先在常规设置中启用提醒，原日期已保留。"; return; }
+            snooze.Execute(p);
+        });
+        SetTodayCommand = new RelayCommand(_ => SelectedDate = DateTime.Today);
+        SetTomorrowCommand = new RelayCommand(_ => SelectedDate = DateTime.Today.AddDays(1));
+        ChangeCategoryCommand = new RelayCommand(p => { if (p is string category) SelectCategory(category); });
+        ChangeSortModeCommand = new RelayCommand(_ =>
+        {
+            CurrentSortMode = (SortMode)(((int)CurrentSortMode + 1) % 3);
+            Changed(nameof(SortModeText));
+            _ = RefreshAsync();
+        });
+        FilterByDateCommand = new RelayCommand(p =>
+        {
+            if (p is not DateTime day) return;
+            CurrentFilterDate = CurrentFilterDate == day.Date ? null : day.Date;
+            Changed(nameof(CurrentFilterDate));
+            _ = RefreshAsync();
+        });
+        IncreaseFontSizeCommand = Command(_ => ResizeText(2));
+        DecreaseFontSizeCommand = Command(_ => ResizeText(-2));
+        AddFolderPathCommand = Command(async n =>
+        {
+            if (n is not { IsDeleted: false }) return;
+            using var dialog = new Forms.FolderBrowserDialog { Description = "选择仅在本机使用的文件夹" };
+            if (dialog.ShowDialog() != Forms.DialogResult.OK) return;
+            if (!IsLocal(dialog.SelectedPath)) throw new IOException();
+            var edited = n.Copy();
+            edited.LinkedFolderPath = dialog.SelectedPath;
+            await _data.UpdateNoteAsync(edited);
+            await RefreshAsync();
+        });
+        ClearFolderPathCommand = Edit(n => n.LinkedFolderPath = "");
+        OpenFolderPathCommand = Command(n =>
+        {
+            if (n == null || !IsLocal(n.LinkedFolderPath)) throw new IOException();
+            Process.Start(new ProcessStartInfo { FileName = Path.GetFullPath(n.LinkedFolderPath), UseShellExecute = true });
+            return Task.CompletedTask;
+        });
+        _ = RefreshAsync();
+    }
+
+    private static bool IsLocal(string path) => Path.IsPathFullyQualified(path) &&
+        !path.StartsWith('\\') && !path.StartsWith('/') &&
+        new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Fixed &&
+        Directory.Exists(path) && !LibraryIO.IsLink(path);
+
+    private bool Current(NoteModel note) => note.LibraryPath == _data.LibraryPath;
+    private ICommand Command(Func<NoteModel?, Task> action) => new RelayCommand(async p =>
+    {
+        var note = p as NoteModel;
+        if (note != null && !Current(note)) return;
+        try { await action(note); }
+        catch (Exception)
+        {
+            Status = "操作未完成，请检查写入权限、空间或版本冲突。";
+            MessageBox.Show(Status + "\n若另一窗口已修改笔记，请重新打开并检查历史版本或 conflicts 文件夹。",
+                "FlashNote", MessageBoxButton.OK, MessageBoxImage.Warning);
+            _data.InvalidateCache();
+            await RefreshAsync();
         }
-    }
+    });
 
-    // 多图片支持改动：移除 PendingImageName 和 HandlePaste
-    // 图片现在直接作为 Markdown 链接插入到 InputText 中
-
-    private async Task RefreshDataAsync()
-
+    private ICommand Edit(Action<NoteModel> change) => Command(async n =>
     {
-        await LoadNotesAsync(SearchText, CurrentCategory);
-        await RefreshCategoriesAsync();
-        await RefreshRecentNotesAsync(); 
-    }
+        if (n is not { IsDeleted: false }) return;
+        var updated = n.Copy();
+        change(updated);
+        await _data.UpdateNoteAsync(updated);
+        await RefreshAsync();
+    });
 
-    private async Task RefreshRecentNotesAsync()
+    private Task ResizeText(int delta)
     {
-        var todayPending = await _dataService.GetTodayPendingNotesAsync(5);
-        RecentNotes.Clear();
-        foreach(var note in todayPending) RecentNotes.Add(note);
+        _config.NoteFontSize = Math.Clamp(NoteFontSize + delta, 10, 30);
+        _config.SaveConfig();
+        RefreshFontSize();
+        return Task.CompletedTask;
     }
+    public void RefreshFontSize() { Changed(nameof(NoteFontSize)); UpdateReminder(); }
 
-    public void UpdateDataService(IDataService newDataService)
+    private void DraftChanged()
     {
-        _dataService = newDataService;
-        _ = RefreshDataAsync();
+        _draftDirty = true;
+        _draftTimer.Stop();
+        _draftTimer.Start();
+        UpdateReminder();
     }
 
-    public async Task ReloadForLibrarySwitchAsync()
+    private void UpdateReminder()
     {
-        _currentFilterDate = null;
-        OnPropertyChanged(nameof(CurrentFilterDate));
-        CurrentCategory = "全部";
-        SearchText = string.Empty;
-        await RefreshDataAsync();
+        _reminder = _config.EnableReminders ? ReminderParser.Parse(InputText, SelectedDate, DateTime.Now) : null;
+        Changed(nameof(ReminderPreview));
     }
 
+    public bool FlushDraft()
+    {
+        _draftTimer.Stop();
+        if (!_draftDirty) return true;
+        try
+        {
+            QuickDraftStore.Save(_libraryId, new(InputText, SelectedDate));
+            _draftDirty = false;
+            return true;
+        }
+        catch { Status = "本地草稿未保存，请检查磁盘权限。"; return false; }
+    }
 
-    public async Task RefreshAfterQuickEditAsync(bool fromQuickCreate)
+    private void LoadDraft()
+    {
+        _libraryId = _config.CurrentLibraryId;
+        _lastTag = "";
+        QuickDraft? draft = null;
+        try { draft = QuickDraftStore.Load(_libraryId); }
+        catch { Status = "未能读取加密草稿。"; }
+        _inputText = draft?.Text ?? "";
+        _selectedDate = draft?.Date;
+        Changed(nameof(InputText));
+        Changed(nameof(SelectedDate));
+        Changed(nameof(SelectedDateText));
+        UpdateReminder();
+    }
+
+    public void SelectCategory(string category, bool clearSearch = false)
+    {
+        CurrentCategory = category;
+        CurrentFilterDate = null;
+        Changed(nameof(CurrentFilterDate));
+        if (clearSearch) { _searchText = ""; Changed(nameof(SearchText)); }
+        _ = RefreshAsync();
+    }
+
+    public Task ReloadForLibrarySwitchAsync()
+    {
+        SetUndo(null);
+        Status = "";
+        Notes = [];
+        RecentNotes = [];
+        Categories = [];
+        Changed(nameof(Notes));
+        Changed(nameof(RecentNotes));
+        Changed(nameof(Categories));
+        LoadDraft();
+        return RefreshAfterQuickEditAsync(true);
+    }
+
+    public Task RefreshAfterQuickEditAsync(bool fromQuickCreate)
     {
         if (fromQuickCreate)
         {
-            if (_currentFilterDate.HasValue)
-            {
-                _currentFilterDate = null;
-                OnPropertyChanged(nameof(CurrentFilterDate));
-            }
-
-            if (!string.IsNullOrEmpty(_searchText))
-            {
-                _searchText = string.Empty;
-                OnPropertyChanged(nameof(SearchText));
-            }
-
-            if (CurrentCategory != "全部")
-            {
-                CurrentCategory = "全部";
-            }
-        }
-
-        await RefreshDataAsync();
-    }
-
-    public async Task LoadNotesAsync(string keyword = "", string category = "全部")
-
-    {
-        var requestVersion = Interlocked.Increment(ref _notesLoadVersion);
-        var notes = await _dataService.SearchNotesAsync(keyword, category, _currentFilterDate, CurrentSortMode);
-        if (requestVersion != Volatile.Read(ref _notesLoadVersion))
-        {
-            return;
-        }
-
-        Notes.Clear();
-        foreach (var note in notes)
-        {
-            Notes.Add(note);
-        }
-
-        // Some UI templates/virtualization paths can miss rapid Clear/Add sequences.
-        // Raising Notes property changed provides a conservative refresh signal.
-        OnPropertyChanged(nameof(Notes));
-    }
-
-    private async Task RefreshCategoriesAsync()
-    {
-        var fullTags = await _dataService.GetDynamicTagsAsync();
-        var currentSelection = CurrentCategory;
-        var shortTags = new HashSet<string>();
-        foreach (var tag in fullTags)
-        {
-            if (tag.Length > 1) shortTags.Add(tag.Substring(1, 1));
-        }
-
-        Categories.Clear();
-        Categories.Add("全部"); 
-        foreach (var charTag in shortTags) Categories.Add(charTag);
-        Categories.Add("归档");
-
-        if (Categories.Contains(currentSelection))
-            CurrentCategory = currentSelection;
-        else
+            CurrentFilterDate = null;
             CurrentCategory = "全部";
-    }
-
-    private void ChangeCategory(string? category)
-    {
-        if (string.IsNullOrEmpty(category)) return;
-        CurrentCategory = category;
-        _ = LoadNotesAsync(SearchText, CurrentCategory);
-    }
-
-    // 【核心修复】防抖动提交
-    private async Task SubmitAsync()
-    {
-        if (_isSubmitting) return; // 防止重复点击
-        if (string.IsNullOrWhiteSpace(InputText)) 
-        {
-            RequestClose?.Invoke();
-            return;
+            _searchText = "";
+            Changed(nameof(CurrentFilterDate));
+            Changed(nameof(SearchText));
         }
+        return RefreshAsync();
+    }
 
-        _isSubmitting = true;
+    public async Task RefreshAsync(bool searchOnly = false)
+    {
+        int request = ++_refreshVersion;
         try
         {
-            string finalContent = InputText;
-            var tagRegex = new Regex(@"#[^\s]+");
-            var match = tagRegex.Match(finalContent);
-
-            if (match.Success) _lastUsedTag = match.Value;
-            else if (!string.IsNullOrEmpty(_lastUsedTag)) finalContent = $"{_lastUsedTag} {finalContent}";
-
-            string coverImage = string.Empty;
-            var imgMatch = Regex.Match(finalContent, @"!\[.*?\]\((.*?)\)");
-            if (imgMatch.Success)
+            if (searchOnly) await Task.Delay(150);
+            if (request != _refreshVersion) return;
+            if (!searchOnly)
             {
-                coverImage = imgMatch.Groups[1].Value;
+                var tags = await _data.GetDynamicTagsAsync();
+                if (request != _refreshVersion) return;
+                Categories = ["全部","今天","逾期","明天","归档","回收站","所有笔记", .. tags];
+                Changed(nameof(Categories));
+                if (!Categories.Contains(CurrentCategory)) CurrentCategory = "全部";
+                var today = await _data.GetTodayPendingNotesAsync(5);
+                if (request != _refreshVersion) return;
+                RecentNotes = today;
+                Changed(nameof(RecentNotes));
             }
+            var notes = await _data.SearchNotesAsync(SearchText, CurrentCategory, CurrentFilterDate, CurrentSortMode);
+            if (request != _refreshVersion) return;
+            Notes = notes;
+            Changed(nameof(Notes));
+        }
+        catch { if (request == _refreshVersion) Status = "笔记加载失败，请检查库目录权限。"; }
+    }
 
-            var newNote = new NoteModel
+    private async Task SubmitAsync()
+    {
+        if (IsSubmitting) return;
+        var text = InputText;
+        var selectedDate = SelectedDate;
+        if (string.IsNullOrWhiteSpace(text)) { RequestClose?.Invoke(); return; }
+        IsSubmitting = true;
+        try
+        {
+            var tag = NoteTags.Extract(text).FirstOrDefault();
+            var content = tag == null && _config.InheritTag && _lastTag.Length != 0 ? $"{_lastTag} {text}" : text;
+            var note = new NoteModel
             {
-                Content = finalContent,
-                ImageName = coverImage,
-                CreatedAt = DateTime.Now,
-                TargetDate = SelectedDate,
-                Category = "全部"
+                Content = content, LibraryPath = _data.LibraryPath,
+                ImageName = ImageService.FirstLocalImage(content, _data.LibraryPath),
+                TargetDate = _config.EnableReminders ? _reminder ?? SelectedDate : SelectedDate
             };
-
-            await _dataService.AddNoteAsync(newNote);
-            await RefreshAfterQuickEditAsync(fromQuickCreate: true);
-            QuickNoteSubmitted?.Invoke();
-
-            InputText = "";
-            SelectedDate = null;
-            RequestClose?.Invoke();
+            await _data.AddNoteAsync(note);
+            if (tag != null) _lastTag = tag;
+            if (InputText == text && SelectedDate == selectedDate)
+            {
+                InputText = "";
+                SelectedDate = null;
+                FlushDraft();
+                RequestClose?.Invoke();
+            }
+            await RefreshAfterQuickEditAsync(true);
         }
-        finally
-        {
-            _isSubmitting = false;
-        }
+        finally { IsSubmitting = false; }
     }
 
-    private async Task DeleteAsync(object? parameter)
+    private void SetUndo(string? id) { _deletedId = id; Changed(nameof(CanUndo)); }
+    private async Task RestoreAsync(string? id)
     {
-        if (parameter is NoteModel note)
-        {
-            await _dataService.DeleteNoteAsync(note.Id);
-            Notes.Remove(note);
-            await RefreshCategoriesAsync();
-            await RefreshRecentNotesAsync();
-        }
+        if (id == null) return;
+        await _data.RestoreNoteAsync(id);
+        if (_deletedId == id) SetUndo(null);
+        Status = "笔记已恢复";
+        await RefreshAsync();
     }
 
-    private async Task SetDoneStatusAsync(object? parameter, bool isDone)
+    private async Task HistoryAsync(NoteModel? note)
     {
-        if (parameter is NoteModel note)
-        {
-            if (note.IsDone == isDone) return;
-            note.IsDone = isDone;
-            await _dataService.UpdateNoteAsync(note);
-            await LoadNotesAsync(SearchText, CurrentCategory);
-            await RefreshRecentNotesAsync();
-        }
+        if (note == null) return;
+        var files = await _data.GetHistoryAsync(note.Id);
+        if (!Current(note)) return;
+        if (files.Count == 0) { Status = "这条笔记还没有历史版本"; return; }
+        var entries = files.Select(path => new ReviewItem(File.GetLastWriteTime(path).ToString("yyyy-MM-dd HH:mm:ss.fff"),
+            "", path, Path.Combine(note.LibraryPath, "Notes", note.Id + ".md"))).ToArray();
+        var dialog = new ReviewWindow(Application.Current.Windows.OfType<ManagerWindow>().First(),
+            "笔记历史版本", "恢复后会保留当前版本。请选择要恢复的记录。", entries, "恢复所选版本", left: "历史记录", right: "当前笔记");
+        if (dialog.ShowDialog() != true || !Current(note)) return;
+        await _data.RestoreHistoryAsync(note.Id, files[dialog.Index]);
+        Status = "已恢复历史版本";
+        await RefreshAsync();
     }
-
-    private void CopyAsync(object? parameter)
-    {
-        if (parameter is NoteModel note) System.Windows.Clipboard.SetText(note.Content);
-    }
-
-    private async Task TogglePinAsync(object? parameter)
-    {
-        if (parameter is NoteModel note)
-        {
-            note.IsPinned = !note.IsPinned;
-            await _dataService.UpdateNoteAsync(note);
-            await LoadNotesAsync(SearchText, CurrentCategory);
-        }
-    }
-
-    private void StartEdit(object? parameter)
-    {
-        if (parameter is NoteModel note)
-        {
-            EditingNote = note;
-            EditContentCopy = note.Content;
-        }
-    }
-
-    private async Task SaveEditAsync()
-    {
-        if (EditingNote != null)
-        {
-            EditingNote.Content = EditContentCopy;
-            await _dataService.UpdateNoteAsync(EditingNote);
-            EditingNote = null; 
-            await RefreshCategoriesAsync();
-            await RefreshRecentNotesAsync();
-        }
-    }
-
-    private void CancelEdit()
-    {
-        EditingNote = null;
-    }
-
-    // Old OpenStickyNote removed, using the one defined above.
 }

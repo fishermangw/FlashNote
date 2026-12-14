@@ -1,5 +1,7 @@
 using System;
 using System.Globalization;
+using System.Linq;
+using FlashNote.Services;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Data;
@@ -31,11 +33,7 @@ public class NoteTagConverter : IValueConverter
         if (value is string content && !string.IsNullOrEmpty(content))
         {
             // 匹配任意位置的第一个标签
-            var match = Regex.Match(content, @"#[^\s]+");
-            if (match.Success)
-            {
-                return match.Value;
-            }
+            return NoteTags.Extract(content).FirstOrDefault() ?? "";
         }
         return "";
     }
@@ -50,8 +48,7 @@ public class TagVisibilityConverter : IValueConverter
     {
         if (value is string content && !string.IsNullOrEmpty(content))
         {
-            var match = Regex.Match(content, @"#[^\s]+");
-            if (match.Success) return Visibility.Visible;
+            if (NoteTags.Extract(content).Any()) return Visibility.Visible;
         }
         return Visibility.Collapsed;
     }

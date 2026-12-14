@@ -18,16 +18,13 @@ public partial class MainWindow : Window
         // 初始化透明，防止闪现
         this.Opacity = 0; 
 
-        this.Loaded += (s, e) => 
+        DataContextChanged += (_, args) =>
         {
-            _viewModel = this.DataContext as MainViewModel;
-            if (_viewModel != null)
-            {
-                // 绑定关闭请求到动画方法
-                _viewModel.RequestClose += HideWindow;
-            }
+            if (_viewModel != null) _viewModel.RequestClose -= HideWindow;
+            _viewModel = args.NewValue as MainViewModel;
+            if (_viewModel != null) _viewModel.RequestClose += HideWindow;
         };
-        
+
         // 每次显示窗口时，重置状态并播放进入动画
         this.IsVisibleChanged += (s, e) => 
         {
@@ -40,6 +37,14 @@ public partial class MainWindow : Window
                 PerformFadeIn();
             }
         };
+    }
+
+    // 全局快捷键复用同一个窗口，Alt+F4 只隐藏，保留未提交草稿。
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        e.Cancel = true;
+        if (IsVisible) Dispatcher.InvokeAsync(() => { if (IsLoaded) Hide(); });
     }
 
     public void FocusInput()
@@ -82,7 +87,7 @@ public partial class MainWindow : Window
     public void HideWindow()
     {
         // 避免重复触发
-        if (this.Opacity == 0) return;
+        if (!IsVisible) return;
 
         var sb = new Storyboard();
 
@@ -129,32 +134,14 @@ public partial class MainWindow : Window
             e.Handled = true;
             _viewModel?.SubmitCommand.Execute(null); // 提交
         }
-        else if (e.Key == Key.V && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        else if (e.Key == Key.Escape)
         {
-            // 粘贴：尝试处理图片
-            if (System.Windows.Clipboard.ContainsImage())
-            {
-                e.Handled = true;
-                // 保存图片
-                string fileName = Services.ImageService.SaveImageFromClipboard();
-                if (!string.IsNullOrEmpty(fileName))
-                {
-                    // 插入 Markdown 图片链接 (使用相对路径)
-                    string imageMarkdown = $"![image](../images/{fileName})";
-                    int caretIndex = InputBox.CaretIndex;
-                    
-                    // 在光标处插入
-                    InputBox.Text = InputBox.Text.Insert(caretIndex, imageMarkdown);
-                    
-                    // 恢复光标位置
-                    InputBox.CaretIndex = caretIndex + imageMarkdown.Length;
-                    
-                    // 手动更新绑定源 (因为代码修改Text不会触发默认UpdateSource)
-                    var binding = InputBox.GetBindingExpression(System.Windows.Controls.TextBox.TextProperty);
-                    binding?.UpdateSource();
-                }
-            }
+            e.Handled = true;
+            HideWindow();
+        }
+        else if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = Services.ImageService.TryPasteImage(this, InputBox);
         }
     }
-
 }

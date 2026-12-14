@@ -26,7 +26,7 @@ public partial class NewLibraryDialog : Window
 
     private void OnBrowseClick(object sender, RoutedEventArgs e)
     {
-        var dialog = new System.Windows.Forms.FolderBrowserDialog
+        using var dialog = new System.Windows.Forms.FolderBrowserDialog
         {
             Description = "选择笔记库存储位置",
             ShowNewFolderButton = true
@@ -52,9 +52,9 @@ public partial class NewLibraryDialog : Window
         var name = NameTextBox.Text.Trim();
         var basePath = PathTextBox.Text.Trim();
 
-        if (string.IsNullOrEmpty(name))
+        if (!LibraryIO.IsSafeName(name))
         {
-            System.Windows.MessageBox.Show("请输入笔记库名称", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.MessageBox.Show("请输入有效的文件夹名称，不能包含路径分隔符。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             NameTextBox.Focus();
             return;
         }
@@ -65,22 +65,9 @@ public partial class NewLibraryDialog : Window
             return;
         }
 
-        // 构造完整的笔记库路径：选择的目录 + 笔记库名称
-        // 这样可以确保每个笔记库都有自己的独立文件夹
-        var libraryPath = Path.Combine(basePath, name);
-
-        // 验证路径 (验证的是最终的子文件夹路径)
-        if (!_libraryManager.ValidateLibraryPath(libraryPath, out var errorMessage))
-        {
-            System.Windows.MessageBox.Show($"路径无效：{errorMessage}\n目标路径: {libraryPath}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
-        }
-
-        // 创建笔记库
         try
         {
-            // 注意：传入的是完整的子文件夹路径
-            var library = _libraryManager.CreateLibrary(name, libraryPath);
+            var library = _libraryManager.CreateLibrary(name, Path.Combine(basePath, name));
             LibraryName = library.Name;
             LibraryPath = library.Path;
             Success = true;
@@ -89,7 +76,7 @@ public partial class NewLibraryDialog : Window
         }
         catch (Exception ex)
         {
-            System.Windows.MessageBox.Show($"创建失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            System.Windows.MessageBox.Show($"创建失败，{LibraryManager.ExplainFailure(ex)}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 

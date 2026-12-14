@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
-using System.Text.RegularExpressions;
+using System.Linq;
+using FlashNote.Services;
 using System.Windows.Data;
 using System.Windows.Media;
 
@@ -48,12 +49,13 @@ public class TagColorConverter : IValueConverter
         if (value is string content && !string.IsNullOrEmpty(content))
         {
             // 匹配内容中的第一个标签
-            var match = Regex.Match(content, @"#[^\s]+");
-            
-            if (match.Success)
+            var tag = NoteTags.Extract(content).FirstOrDefault();
+            if (tag != null)
             {
-                string tag = match.Value;
-                int index = Math.Abs(tag.GetHashCode()) % _palette.Length;
+                // Stable across launches and devices.
+                uint hash = 2166136261;
+                foreach (var ch in tag.ToUpperInvariant()) hash = unchecked((hash ^ ch) * 16777619);
+                int index = (int)(hash % _palette.Length);
                 
                 // 如果参数包含 "Text"，返回深色；否则返回浅色（背景用）
                 if (parameter?.ToString() == "Text")

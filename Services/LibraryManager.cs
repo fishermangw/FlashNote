@@ -5,11 +5,9 @@ using FlashNote.Models;
 
 namespace FlashNote.Services;
 
-/// <summary>
-/// 笔记库管理器 - 负责笔记库的创建、切换、删除和验证
-/// </summary>
 public class LibraryManager
 {
+    private const string Marker = ".flashnote-id";
     private readonly ConfigService _configService;
     private readonly IDataService _dataService;
     private readonly ITagService _tagService;
@@ -21,209 +19,235 @@ public class LibraryManager
         _tagService = tagService;
     }
 
-    /// <summary>
-    /// 当前笔记库信息
-    /// </summary>
     public LibraryInfo? CurrentLibrary => _configService.GetCurrentLibrary();
-
-    /// <summary>
-    /// 笔记库切换事件
-    /// </summary>
     public event EventHandler? LibrarySwitched;
+    public IDataService GetDataService() => _dataService;
 
-    /// <summary>
-    /// 初始化当前笔记库
-    /// </summary>
     public void Initialize()
     {
-        var currentLibrary = CurrentLibrary;
-        if (currentLibrary == null)
+        Enter();
+        try
         {
-            throw new InvalidOperationException("没有可用的笔记库");
+            var current = CurrentLibrary ?? throw new InvalidOperationException("没有可用的笔记库");
+            Prepare(current);
+            Bind(current.Path);
         }
-
-        // 确保笔记库目录存在
-        EnsureLibraryDirectories(currentLibrary.Path);
-
-        // 设置ImageService的images文件夹路径
-        ImageService.SetImageFolder(currentLibrary.Path);
-
-        // 初始化DataService (设置路径)
-        _dataService.SetLibraryPath(currentLibrary.Path);
-        
-        // 初始化TagService
-        _tagService.SetLibraryPath(currentLibrary.Path);
+        finally { LibraryIO.Gate.Release(); }
     }
 
-    /// <summary>
-    /// 创建新笔记库
-    /// </summary>
-    public LibraryInfo CreateLibrary(string name, string path)
+    public LibraryInfo CreateLibrary(string name, string path) =>
+        Register(name, path, Guid.NewGuid().ToString());
+
+    public LibraryInfo CreateLibrary(string name, string path, string id) =>
+        Register(name, path, id, fromCloud: true);
+
+    public LibraryInfo OpenLibrary(string name, string path) => Register(name, path, null);
+
+    private LibraryInfo Register(string name, string path, string? newId, bool fromCloud = false)
     {
-        // 验证路径
-        if (!ValidateLibraryPath(path, out var errorMessage))
+        Enter();
+        try
         {
-            throw new ArgumentException(errorMessage);
+            name = name.Trim();
+            if (name.Length == 0 || name.Any(char.IsControl))
+                throw new ArgumentException("请输入有效的笔记库名称。");
+            if (_configService.Libraries.Any(l => Same(l.Name, name)))
+                throw new ArgumentException("该笔记库名称已存在。");
+
+            path = Normalize(path);
+            if (_configService.Libraries.Any(l => Same(Path.TrimEndingDirectorySeparator(Path.GetFullPath(l.Path)), path)))
+                throw new ArgumentException("此路径已在笔记库列表中。");
+            if (newId == null)
+            {
+                if (!Directory.Exists(Path.Combine(path, "Notes")))
+                    throw new ArgumentException("请选择包含 Notes 文件夹的笔记库根目录。");
+            }
+            else if (Directory.Exists(path) && Directory.EnumerateFileSystemEntries(path).Any())
+            {
+                throw new ArgumentException("新笔记库需要空目录。已有笔记库请使用“打开已有库”。");
+            }
+
+            var id = newId ?? ReadLibraryId(path) ?? Guid.NewGuid().ToString();
+            if (!Guid.TryParseExact(id, "D", out var key) || key == Guid.Empty)
+                throw new ArgumentException("无效的笔记库标识。");
+            if (_configService.Libraries.Any(l => Guid.TryParse(l.Id, out var existing) && existing == key))
+                throw new ArgumentException("此笔记库已注册，不能同时添加它的副本。");
+
+            var library = new LibraryInfo { Id = id, Name = name, Path = path, SyncEnabled = fromCloud };
+            Directory.CreateDirectory(path);
+            Prepare(library);
+            _configService.AddLibrary(library);
+            try { _configService.SaveConfig(); }
+            catch
+            {
+                _configService.Libraries.Remove(library);
+                throw;
+            }
+            return library;
         }
-
-        // 检查是否已存在同名笔记库
-        if (_configService.Libraries.Any(l => l.Name == name))
-        {
-            throw new ArgumentException($"笔记库\"{name}\"已存在");
-        }
-
-        // 创建笔记库信息
-        var library = new LibraryInfo
-        {
-            Id = Guid.NewGuid().ToString(),
-            Name = name,
-            Path = path,
-            CreatedAt = DateTime.Now,
-            LastUsed = DateTime.Now
-        };
-
-        // 创建目录结构
-        EnsureLibraryDirectories(path);
-
-        // 初始化数据库
-        var dbPath = GetDatabasePath(path);
-        var tempDataService = new DataService(dbPath);
-        // DataService的构造函数会自动初始化数据库
-
-        // 添加到配置
-        _configService.AddLibrary(library);
-        _configService.SaveConfig();
-
-        return library;
+        finally { LibraryIO.Gate.Release(); }
     }
 
-    /// <summary>
-    /// 切换笔记库
-    /// </summary>
     public void SwitchLibrary(string libraryId)
     {
-        var targetLibrary = _configService.GetLibrary(libraryId);
-        if (targetLibrary == null)
+        Enter();
+        try
         {
-            throw new ArgumentException($"笔记库不存在: {libraryId}");
+            var previous = CurrentLibrary ?? throw new InvalidOperationException("没有可用的笔记库。");
+            var target = _configService.GetLibrary(libraryId) ?? throw new ArgumentException("笔记库不存在。");
+            if (target == previous) return;
+            Prepare(target);
+            var oldUsage = previous.LastUsed;
+            var targetUsage = target.LastUsed;
+            try
+            {
+                Bind(target.Path);
+                _configService.CurrentLibraryId = target.Id;
+                _configService.SaveConfig();
+            }
+            catch
+            {
+                _configService.CurrentLibraryId = previous.Id;
+                previous.LastUsed = oldUsage;
+                target.LastUsed = targetUsage;
+                Bind(previous.Path);
+                throw;
+            }
         }
-
-        // 验证笔记库路径是否有效
-        if (!Directory.Exists(targetLibrary.Path))
-        {
-            throw new InvalidOperationException($"笔记库路径不存在: {targetLibrary.Path}");
-        }
-
-        // 更新当前笔记库ID
-        _configService.CurrentLibraryId = libraryId;
-        _configService.SaveConfig();
-
-        // 初始化新笔记库
-        Initialize();
-
-        // 触发切换事件
+        finally { LibraryIO.Gate.Release(); }
         LibrarySwitched?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>
-    /// 移除笔记库（仅从列表移除，不删除文件）
-    /// </summary>
-    public void RemoveLibrary(string libraryId)
+    private void Bind(string path)
     {
-        // 不能移除当前正在使用的笔记库
-        if (libraryId == _configService.CurrentLibraryId)
-        {
-            throw new InvalidOperationException("不能移除当前正在使用的笔记库");
-        }
-
-        // 至少保留一个笔记库
-        if (_configService.Libraries.Count <= 1)
-        {
-            throw new InvalidOperationException("至少需要保留一个笔记库");
-        }
-
-        _configService.RemoveLibrary(libraryId);
-        _configService.SaveConfig();
+        ImageService.SetImageFolder(path);
+        _dataService.SetLibraryPath(path);
+        _tagService.SetLibraryPath(path);
     }
 
-    /// <summary>
-    /// 验证笔记库路径有效性
-    /// </summary>
-    public bool ValidateLibraryPath(string path, out string errorMessage)
+    public void RemoveLibrary(string libraryId)
     {
-        errorMessage = string.Empty;
-
-        // 1. 路径格式有效
-        if (string.IsNullOrWhiteSpace(path))
+        Enter();
+        try
         {
-            errorMessage = "路径不能为空";
-            return false;
+            if (Same(_configService.CurrentLibraryId, libraryId) || _configService.Libraries.Count <= 1)
+                throw new InvalidOperationException("不能移除当前正在使用的笔记库。");
+
+            var list = _configService.Libraries;
+            var index = list.FindIndex(l => l.Id == libraryId);
+            if (index < 0) return;
+            var library = list[index];
+            list.RemoveAt(index);
+            try { _configService.SaveConfig(scrubBackup: true); }
+            catch
+            {
+                list.Insert(index, library);
+                throw;
+            }
         }
+        finally { LibraryIO.Gate.Release(); }
+    }
 
-        if (!Path.IsPathRooted(path))
-        {
-            errorMessage = "必须使用绝对路径";
-            return false;
-        }
+    private static void Enter()
+    {
+        if (!LibraryIO.Gate.Wait(0))
+            throw new InvalidOperationException("笔记库正在读写，请稍后重试。");
+    }
 
-        // 2. 不是系统关键目录
-        var systemPaths = new[]
-        {
+    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    private static string Normalize(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+            throw new ArgumentException("必须使用绝对路径。");
+        if (OperatingSystem.IsWindows() && (path.Length < 3 || !char.IsAsciiLetter(path[0]) || path[1] != ':' ||
+            new DriveInfo(Path.GetPathRoot(path)!).DriveType is not (DriveType.Fixed or DriveType.Removable)))
+            throw new ArgumentException("请选择本机磁盘或移动磁盘中的目录。");
+        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (Path.GetPathRoot(path) == path)
+            throw new ArgumentException("请选择单独的笔记库目录。");
+        var restricted = new[] {
             Environment.SystemDirectory,
             Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
         };
+        if (restricted.Any(root => root.Length > 0 && (Same(root, path) ||
+            path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))))
+            throw new ArgumentException("不能使用系统目录作为笔记库路径。");
+        if (LibraryIO.IsLink(path))
+            throw new IOException("笔记库路径中不能包含目录链接。");
+        return path;
+    }
 
-        if (systemPaths.Any(p => !string.IsNullOrEmpty(p) && path.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
-        {
-            errorMessage = "不能使用系统目录作为笔记库路径";
-            return false;
-        }
-
-        // 3. 检查写入权限
+    public bool ValidateLibraryPath(string path, out string errorMessage)
+    {
         try
         {
+            path = Normalize(path);
             Directory.CreateDirectory(path);
-            var testFile = Path.Combine(path, ".test");
-            File.WriteAllText(testFile, "test");
-            File.Delete(testFile);
+            Probe(path);
+            errorMessage = string.Empty;
             return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            errorMessage = "没有权限访问此路径";
-            return false;
         }
         catch (Exception ex)
         {
-            errorMessage = $"路径验证失败: {ex.Message}";
+            errorMessage = ExplainFailure(ex);
             return false;
         }
     }
 
-    /// <summary>
-    /// 确保笔记库目录结构存在
-    /// </summary>
-    private void EnsureLibraryDirectories(string libraryPath)
+    internal static string ExplainFailure(Exception error) => error switch
     {
-        Directory.CreateDirectory(libraryPath);
-        Directory.CreateDirectory(Path.Combine(libraryPath, "images"));
+        // Show only validation messages defined by this application. OS errors may contain user paths.
+        ArgumentException or InvalidOperationException when error.TargetSite?.DeclaringType == typeof(LibraryManager)
+            => error.Message,
+        InvalidDataException => "笔记库标识无效或与配置不一致，请核对目录。",
+        DirectoryNotFoundException => "请确认笔记库目录存在且磁盘已连接。",
+        _ => "操作未完成，请检查目录、写入权限与磁盘空间。"
+    };
+
+    private static void Probe(string path)
+    {
+        using var probe = new FileStream(Path.Combine(path, Path.GetRandomFileName()),
+            FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
     }
 
-    /// <summary>
-    /// 获取数据库路径
-    /// </summary>
-    private string GetDatabasePath(string libraryPath)
+    internal static string? ReadLibraryId(string path)
     {
-        return Path.Combine(libraryPath, "flashnote.db");
+        var marker = Path.Combine(path, Marker);
+        if (LibraryIO.IsLink(marker) || Directory.Exists(marker))
+            throw new InvalidDataException("笔记库标识文件无效。");
+        if (!File.Exists(marker)) return null;
+        if (new FileInfo(marker).Length > 100)
+            throw new InvalidDataException("笔记库标识过长。");
+        var id = File.ReadAllText(marker).Trim();
+        if (!Guid.TryParseExact(id, "D", out var key) || key == Guid.Empty)
+            throw new InvalidDataException("笔记库标识文件损坏。");
+        return id;
     }
 
-    /// <summary>
-    /// 获取当前DataService实例
-    /// </summary>
-    public IDataService GetDataService()
+    private static void Prepare(LibraryInfo library)
     {
-        return _dataService;
+        var path = Normalize(library.Path);
+        if (!Directory.Exists(path))
+            throw new DirectoryNotFoundException("笔记库目录不可用，请检查磁盘或网络连接。");
+        var id = ReadLibraryId(path);
+        if (!Guid.TryParseExact(library.Id, "D", out var key) || key == Guid.Empty || (id != null && !Same(id, library.Id)))
+            throw new InvalidDataException("目录中的库标识与配置不一致，请重新打开正确的笔记库。");
+        foreach (var file in new[] { "Notes", "images", "tags.json" })
+            if (LibraryIO.IsLink(Path.Combine(path, file)))
+                throw new IOException("笔记库中不能包含文件或目录链接。");
+
+        foreach (var dir in new[] { "Notes", "images" })
+            Probe(Directory.CreateDirectory(Path.Combine(path, dir)).FullName);
+
+        // 旧库首次打开时沿用配置中的 ID，移除后重开不会改变同步身份。
+        if (id == null)
+        {
+            using var marker = new FileStream(Path.Combine(path, Marker), FileMode.CreateNew, FileAccess.Write);
+            using var writer = new StreamWriter(marker);
+            writer.Write(library.Id);
+        }
     }
 }

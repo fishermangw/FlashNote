@@ -20,6 +20,14 @@ public partial class DockWindow : Window
     // 事件定义：打开输入窗口和管理窗口
     public event Action? OpenInputRequested;
     public event Action? OpenManagerRequested;
+    public event Action? ToggleNotesRequested;
+    public event Action? ExitRequested;
+
+    public void SetNotesHidden(bool hidden) =>
+        ToggleNotesItem.Header = hidden ? "恢复所有悬浮便签" : "隐藏所有悬浮便签";
+
+    private void OnInputClick(object sender, RoutedEventArgs e) => OpenInputRequested?.Invoke();
+    private void OnToggleNotesClick(object sender, RoutedEventArgs e) => ToggleNotesRequested?.Invoke();
 
     public DockWindow()
     {
@@ -29,7 +37,7 @@ public partial class DockWindow : Window
             try 
             {
                 var screen = WpfScreenHelper.Screen.GetScreenFrom(this);
-                this.Left = screen.WorkingArea.Right - this.Width;
+                this.Left = screen.WorkingArea.Right - 40;
                 this.Top = screen.WorkingArea.Top + 100;
                 SnapToEdge(false);
                 // 确保初始化时显示正确的胶囊形状
@@ -50,10 +58,16 @@ public partial class DockWindow : Window
         OpenManagerRequested?.Invoke();
     }
 
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        e.Cancel = true;
+        Dispatcher.InvokeAsync(() => { if (IsLoaded) ExitRequested?.Invoke(); });
+    }
+
     private void OnExitClick(object sender, RoutedEventArgs e)
     {
-        // 【修复】显式引用 System.Windows.Application
-        System.Windows.Application.Current.Shutdown();
+        ExitRequested?.Invoke();
     }
 
     private void OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -128,8 +142,12 @@ public partial class DockWindow : Window
             else 
             {
                 CurrentDockSide = DockSide.Bottom;
-                targetTop = workArea.Bottom - 40; 
+                targetTop = workArea.Bottom - 40;
             }
+
+            bool vertical = CurrentDockSide is DockSide.Left or DockSide.Right;
+            targetLeft = Math.Clamp(targetLeft, workArea.Left, Math.Max(workArea.Left, workArea.Right - (vertical ? 40 : 80)));
+            targetTop = Math.Clamp(targetTop, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - (vertical ? 80 : 40)));
         }
         catch
         {

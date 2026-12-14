@@ -49,6 +49,13 @@ public partial class ManagerWindow : Window
         _onClose = onClose;
     }
 
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        e.Cancel = true;
+        Dispatcher.InvokeAsync(() => { if (IsVisible) Hide(); });
+    }
+
     public void SetLibraryManager(
         LibraryManager libraryManager,
         ConfigService configService,
@@ -63,7 +70,7 @@ public partial class ManagerWindow : Window
         UpdateThemeToggleButton();
     }
 
-    private void RefreshLibrariesList()
+    internal void RefreshLibrariesList()
     {
         if (_configService == null || _libraryManager == null) return;
 
@@ -90,24 +97,47 @@ public partial class ManagerWindow : Window
         }
     }
 
+    private void OnManagerKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            if (SearchBox.Text.Length > 0) SearchBox.Clear();
+            else HideWindow();
+            e.Handled = true;
+        }
+    }
+
+    private void OnPickerChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && CategoryPicker.SelectedItem is string item && item != vm.CurrentCategory)
+            vm.SelectCategory(item);
+    }
+
     private void OnLibraryButtonClick(object sender, RoutedEventArgs e)
     {
         LibraryPopup.IsOpen = !LibraryPopup.IsOpen;
     }
 
-    private void OnSwitchLibraryClick(object sender, RoutedEventArgs e)
+    private async void OnSwitchLibraryClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button || button.Tag is not string libraryId) return;
 
         try
         {
+            if (!await ((App)Application.Current).PrepareSwitchAsync()) return;
             _libraryManager?.SwitchLibrary(libraryId);
             RefreshLibrariesList();
             LibraryPopup.IsOpen = false;
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"切换笔记库失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"切换笔记库失败，{LibraryManager.ExplainFailure(ex)}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -130,15 +160,16 @@ public partial class ManagerWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"删除笔记库失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"删除笔记库失败，{LibraryManager.ExplainFailure(ex)}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
-    private void OnNewLibraryClick(object sender, RoutedEventArgs e)
+    private async void OnNewLibraryClick(object sender, RoutedEventArgs e)
     {
         LibraryPopup.IsOpen = false;
         if (_libraryManager == null) return;
 
+        if (!await ((App)Application.Current).PrepareSwitchAsync()) return;
         var dialog = new NewLibraryDialog(_libraryManager) { Owner = this };
         if (dialog.ShowDialog() != true || !dialog.Success) return;
 
@@ -153,7 +184,7 @@ public partial class ManagerWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"切换到新笔记库失败: {ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"切换到新笔记库失败，{LibraryManager.ExplainFailure(ex)}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -170,6 +201,8 @@ public partial class ManagerWindow : Window
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         settings.ShowDialog();
+        RefreshLibrariesList();
+        ((App)Application.Current).ApplyPreferences();
     }
 
     private void OnCreateQuickNoteClick(object sender, RoutedEventArgs e)
@@ -191,7 +224,12 @@ public partial class ManagerWindow : Window
         if (sender is not FrameworkElement element || element.DataContext is not NoteModel note) return;
 
         var dataService = _libraryManager?.GetDataService() ?? new DataService();
-        OpenQuickEditor(note, dataService, isNew: false);
+        if (note.IsDeleted)
+        {
+            if (DataContext is MainViewModel vm && MessageBox.Show("恢复这条笔记？", "回收站", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                vm.RestoreCommand.Execute(note);
+        }
+        else OpenQuickEditor(note.Copy(), dataService, isNew: false);
         e.Handled = true;
     }
 
@@ -220,6 +258,7 @@ public partial class ManagerWindow : Window
         var managerWidth = ActualWidth > 0 ? ActualWidth : Width;
         var managerHeight = ActualHeight > 0 ? ActualHeight : Height;
 
+        if (isNew) note.LibraryPath = dataService.LibraryPath;
         var editor = new SimpleNoteEditorWindow(note, dataService, isNew, () => ReloadNotesAsync(isNew))
         {
             Owner = this,
@@ -276,8 +315,12 @@ public partial class ManagerWindow : Window
                 break;
         }
 
-        Left = targetLeft;
-        Top = targetTop;
+        var dpi = VisualTreeHelper.GetDpi(dock);
+        var work = currentScreen.WorkingArea;
+        Left = Math.Clamp(targetLeft, work.Left / dpi.DpiScaleX,
+            Math.Max(work.Left / dpi.DpiScaleX, work.Right / dpi.DpiScaleX - Width));
+        Top = Math.Clamp(targetTop, work.Top / dpi.DpiScaleY,
+            Math.Max(work.Top / dpi.DpiScaleY, work.Bottom / dpi.DpiScaleY - Height));
 
         Show();
         Activate();
@@ -339,7 +382,13 @@ public partial class ManagerWindow : Window
         var nextTheme = currentTheme == "default" ? "classic-gray" : "default";
 
         _configService.ThemeId = nextTheme;
-        _configService.SaveConfig();
+        try { _configService.SaveConfig(); }
+        catch
+        {
+            _configService.ThemeId = currentTheme;
+            MessageBox.Show("无法保存主题，请检查本地配置目录权限。");
+            return;
+        }
 
         if (Application.Current is App app)
         {
@@ -373,7 +422,8 @@ public partial class ManagerWindow : Window
         var item = GetElementFromPoint(NotesListBox, e.GetPosition(NotesListBox)) as ListBoxItem;
         if (item == null) return;
 
-        _draggedItem = item.Content as NoteModel;
+        if (item.Content is not NoteModel { IsDeleted: false } note) return;
+        _draggedItem = note;
         _draggedListBoxItem = item;
         _isPotentialDrag = true;
         _isSwipeDragActive = false;
@@ -429,7 +479,7 @@ public partial class ManagerWindow : Window
         {
             _isPotentialDrag = false;
             var dataService = _libraryManager?.GetDataService() ?? new DataService();
-            _currentDraggingWindow = new StickyNoteWindow(_draggedItem, dataService, () => _ = ReloadNotesAsync());
+            _currentDraggingWindow = new StickyNoteWindow(_draggedItem.Copy(), dataService, () => _ = ReloadNotesAsync());
 
             var screenPos = PointToScreen(currentPoint);
             _currentDraggingWindow.Left = screenPos.X - 110;

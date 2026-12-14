@@ -9,7 +9,9 @@
 
     <Window.ContextMenu>
         <ContextMenu>
+            <MenuItem Header="快速输入" Click="OnInputClick"/>
             <MenuItem Header="管理笔记" Click="OnManageClick"/>
+            <MenuItem x:Name="ToggleNotesItem" Header="隐藏所有悬浮便签" Click="OnToggleNotesClick"/>
             <Separator/>
             <MenuItem Header="退出程序" Click="OnExitClick"/>
         </ContextMenu>

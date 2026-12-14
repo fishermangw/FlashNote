@@ -1,5 +1,5 @@
 using System;
-using System.Diagnostics;
+using System.IO;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -28,7 +28,12 @@ public partial class App : System.Windows.Application
     private IDataService? _observedDataService;
     private DispatcherTimer? _dockStatusTimer;
     private DispatcherTimer? _autoSyncDebounceTimer;
-    private bool _isAutoSyncRunning;
+    private Task _autoSync = Task.CompletedTask;
+    private Task _dailyBackup = Task.CompletedTask;
+    private bool _closing;
+    private bool _notesHidden;
+    private DateTime _day;
+    private Mutex? _instance;
 
     public IServiceProvider ServiceProvider { get; private set; } = null!;
 
@@ -36,6 +41,20 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        _instance = new Mutex(false, @"Local\FlashNote.Desktop");
+        try
+        {
+            if (!_instance.WaitOne(0))
+            {
+                _instance.Dispose();
+                _instance = null;
+                MessageBox.Show("FlashNote 已在运行，请使用悬浮球或快捷键。");
+                Shutdown();
+                return;
+            }
+        }
+        catch (AbandonedMutexException) { /* 上次进程意外退出，当前进程已取得互斥锁。 */ }
         var serviceCollection = new ServiceCollection();
         ConfigureServices(serviceCollection);
         ServiceProvider = serviceCollection.BuildServiceProvider();
@@ -56,68 +75,70 @@ public partial class App : System.Windows.Application
 
         services.AddTransient<MainViewModel>();
         services.AddTransient<MainWindow>();
-        services.AddTransient<ManagerWindow>();
+
     }
 
-    private void InitializeApplication()
+    private async void InitializeApplication()
     {
         try
         {
             _configService = ServiceProvider.GetRequiredService<ConfigService>();
             _configService.LoadConfig();
-
             ApplyLanguage(_configService.Language);
             ApplyTheme(_configService.ThemeId);
-
-            _migrationService = ServiceProvider.GetRequiredService<DataMigrationService>();
-            _syncService = ServiceProvider.GetRequiredService<SyncService>();
-
-            try
-            {
-                _migrationService.MigrateAllLibraries();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"数据迁移失败，已跳过自动迁移：{ex.Message}", "迁移提示", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-
             _libraryManager = ServiceProvider.GetRequiredService<LibraryManager>();
             _libraryManager.Initialize();
-            AttachDataServiceObserver(_libraryManager.GetDataService());
+            _migrationService = ServiceProvider.GetRequiredService<DataMigrationService>();
+            _syncService = ServiceProvider.GetRequiredService<SyncService>();
+            _syncService.LocalFilesChanged += OnSynced;
+            _observedDataService = _libraryManager.GetDataService();
+            _observedDataService.NotesChanged += OnDataServiceNotesChanged;
             _libraryManager.LibrarySwitched += OnLibrarySwitched;
+            await MigrateCurrentAsync();
 
             _viewModel = ServiceProvider.GetRequiredService<MainViewModel>();
+            _dockWindow = new DockWindow();
+            _dockWindow.OpenManagerRequested += ShowManagerWindow;
+            _dockWindow.OpenInputRequested += ToggleMainWindow;
+            _dockWindow.ToggleNotesRequested += ToggleNotes;
+            _dockWindow.ExitRequested += ExitSafely;
+            _mainWindow = new MainWindow { DataContext = _viewModel };
+            _managerWindow = new ManagerWindow(_viewModel, HideManagerWindow);
+            _managerWindow.SetLibraryManager(_libraryManager, _configService,
+                ServiceProvider.GetRequiredService<AuthService>(), _syncService);
+            _managerWindow.Deactivated += OnManagerDeactivated;
+            _hotkeyService = ServiceProvider.GetRequiredService<GlobalHotkeyService>();
+            _dockWindow.Show();
+            if (!TrySetHotkey(_configService.Hotkey))
+                MessageBox.Show("快捷键已被占用或格式无效。请右键悬浮球快速输入，在设置中修改快捷键。");
+            _dockStatusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+            _dockStatusTimer.Tick += (_, _) => CheckDayAndReminders();
+            _dockStatusTimer.Start();
+            _day = DateTime.Today;
+            ApplyPreferences();
         }
-        catch (Exception ex)
+        catch
         {
-            MessageBox.Show($"初始化失败: {ex.Message}\n\n{ex}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
-            Shutdown();
-            return;
+            MessageBox.Show("初始化失败。请检查配置和笔记库是否可读写、所在磁盘是否已连接。原始文件将保留。", "FlashNote", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
         }
+    }
 
-        _dockWindow = new DockWindow();
-        _dockWindow.OpenManagerRequested += ShowManagerWindow;
-        _dockWindow.OpenInputRequested += ToggleMainWindow;
+    internal bool TrySetHotkey(string shortcut) =>
+        _dockWindow != null && _hotkeyService?.Register(_dockWindow, ToggleMainWindow, shortcut) == true;
 
-        _mainWindow = ServiceProvider.GetRequiredService<MainWindow>();
-        _mainWindow.DataContext = _viewModel;
+    private async Task MigrateCurrentAsync()
+    {
+        if (_libraryManager?.CurrentLibrary is not { } library || _migrationService == null) return;
+        try { await WithFilesAsync(() => _migrationService.MigrateLibrary(library.Path)); }
+        catch { MessageBox.Show("迁移未完成，请检查笔记库和迁移备份后重试。", "FlashNote"); }
+    }
 
-        _managerWindow = new ManagerWindow(_viewModel!, HideManagerWindow);
-        _managerWindow.SetLibraryManager(
-            _libraryManager!,
-            _configService!,
-            ServiceProvider.GetRequiredService<AuthService>(),
-            _syncService!);
-        _managerWindow.Deactivated += OnManagerDeactivated;
-        _viewModel!.QuickNoteSubmitted += OnQuickNoteSubmitted;
-
-        _hotkeyService = new GlobalHotkeyService();
-        _hotkeyService.Register(_dockWindow, ToggleMainWindow);
-
-        _dockWindow.Show();
-        StartDockStatusTimer();
-        _ = RefreshDockStatusAsync();
-        ScheduleAutoSync();
+    private static async Task WithFilesAsync(Action action)
+    {
+        await LibraryIO.Gate.WaitAsync();
+        try { await Task.Run(action); }
+        finally { LibraryIO.Gate.Release(); }
     }
 
     public void ApplyLanguage(string? language)
@@ -276,7 +297,7 @@ public partial class App : System.Windows.Application
         await Task.Delay(100);
 
         var activeWindow = Current.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive);
-        if (activeWindow is StickyNoteWindow || activeWindow is SimpleNoteEditorWindow || activeWindow is SettingsWindow)
+        if (activeWindow is StickyNoteWindow or SimpleNoteEditorWindow or SettingsWindow or ReviewWindow or NewLibraryDialog || !_managerWindow.IsEnabled)
         {
             return;
         }
@@ -289,7 +310,7 @@ public partial class App : System.Windows.Application
 
     private void ToggleMainWindow()
     {
-        if (_mainWindow == null) return;
+        if (_mainWindow == null || _closing || _managerWindow?.IsEnabled == false) return;
 
         if (_mainWindow.IsVisible && _mainWindow.IsActive)
         {
@@ -309,7 +330,7 @@ public partial class App : System.Windows.Application
 
     private void ShowManagerWindow()
     {
-        if (_dockWindow == null || _managerWindow == null) return;
+        if (_dockWindow == null || _managerWindow == null || !_managerWindow.IsEnabled || _closing) return;
 
         if (_managerWindow.IsVisible)
         {
@@ -326,183 +347,167 @@ public partial class App : System.Windows.Application
         _managerWindow?.HideWindow();
     }
 
-    private async void OnQuickNoteSubmitted()
+    private void ToggleNotes()
     {
-        if (_viewModel != null)
-        {
-            await _viewModel.RefreshAfterQuickEditAsync(fromQuickCreate: true);
-        }
+        var windows = Windows.OfType<StickyNoteWindow>().ToArray();
+        if (windows.Length == 0) return;
+        _notesHidden = windows.Any(w => w.IsVisible);
+        if (_notesHidden) _notice?.Close();
+        foreach (var window in windows)
+            if (_notesHidden) window.Hide(); else window.Show();
+        _dockWindow?.SetNotesHidden(_notesHidden);
+    }
 
-        await RefreshDockStatusAsync();
-        ScheduleAutoSync();
+    internal async Task<bool> PrepareSwitchAsync()
+    {
+        if (_viewModel == null || _viewModel.IsSubmitting || !_viewModel.FlushDraft())
+        {
+            MessageBox.Show("笔记或草稿尚未保存，请稍后重试。");
+            return false;
+        }
+        foreach (var editor in Windows.OfType<SimpleNoteEditorWindow>().ToArray())
+            if (!await editor.SaveAndCloseAsync()) return false;
+        foreach (var note in Windows.OfType<StickyNoteWindow>().ToArray())
+            if (!await note.SaveAndCloseAsync()) return false;
+        _notesHidden = false;
+        _dockWindow?.SetNotesHidden(false);
+        return _viewModel.FlushDraft() && !_viewModel.IsSubmitting;
     }
 
     private async void OnLibrarySwitched(object? sender, EventArgs e)
     {
-        if (_libraryManager != null)
-        {
-            try
-            {
-                var currentLibrary = _libraryManager.CurrentLibrary;
-                if (currentLibrary != null)
-                {
-                    _migrationService?.MigrateLibrary(currentLibrary.Path);
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show($"笔记库迁移失败: {ex.Message}", "迁移提示", MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
-        }
-
-        if (_viewModel != null && _libraryManager != null)
-        {
-            var dataService = _libraryManager.GetDataService();
-            AttachDataServiceObserver(dataService);
-            _viewModel.UpdateDataService(dataService);
-            await _viewModel.ReloadForLibrarySwitchAsync();
-        }
-
-        await RefreshDockStatusAsync();
-        ScheduleAutoSync();
+        if (_viewModel == null) return;
+        _notice?.Close();
+        _scheduled = [];
+        _mainWindow?.Hide();
+        _managerWindow?.RefreshLibrariesList();
+        // Migrate under the shared write gate before the reload can observe any files.
+        var migration = MigrateCurrentAsync();
+        var reload = _viewModel.ReloadForLibrarySwitchAsync();
+        await Task.WhenAll(migration, reload);
+        ApplyPreferences();
     }
 
-    private void AttachDataServiceObserver(IDataService dataService)
+    private void OnSynced()
     {
-        if (_observedDataService != null)
+        _observedDataService?.InvalidateCache();
+        _ = Dispatcher.InvokeAsync(async () =>
         {
-            _observedDataService.NotesChanged -= OnDataServiceNotesChanged;
-        }
-
-        _observedDataService = dataService;
-        _observedDataService.NotesChanged += OnDataServiceNotesChanged;
+            if (_closing || _viewModel == null) return;
+            await _viewModel.RefreshAsync();
+            await RefreshDockStatusAsync();
+        });
     }
 
     private void OnDataServiceNotesChanged()
     {
         _ = Dispatcher.InvokeAsync(() =>
         {
+            if (_closing) return;
             _ = RefreshDockStatusAsync();
             ScheduleAutoSync();
         });
     }
 
+    internal void ApplyPreferences()
+    {
+        if (_viewModel == null) return;
+        _viewModel.RefreshFontSize();
+        _ = RefreshDockStatusAsync();
+        ScheduleAutoSync();
+        if (_configService?.AutoBackup == true && _dailyBackup.IsCompleted)
+            _dailyBackup = DailyBackupAsync();
+    }
+
+    private async Task DailyBackupAsync()
+    {
+        foreach (var library in _configService!.Libraries.ToArray())
+        {
+            try { await WithFilesAsync(() => BackupService.Daily(library.Path)); }
+            catch { _viewModel!.Status = "部分笔记库未完成备份，请检查空间与权限。"; }
+        }
+    }
+
+    private bool CanAutoSync => _configService is { SyncEnabled: true, AutoSync: true } config &&
+        config.Libraries.Any(l => l.SyncEnabled) && !_closing;
+
     private void ScheduleAutoSync()
     {
-        if (_configService == null || !_configService.SyncEnabled || !_configService.AutoSync)
-        {
-            _autoSyncDebounceTimer?.Stop();
-            return;
-        }
-
-        _autoSyncDebounceTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
-        _autoSyncDebounceTimer.Tick -= OnAutoSyncDebounceTick;
-        _autoSyncDebounceTimer.Tick += OnAutoSyncDebounceTick;
-
-        _autoSyncDebounceTimer.Stop();
-        _autoSyncDebounceTimer.Start();
-    }
-
-    private async void OnAutoSyncDebounceTick(object? sender, EventArgs e)
-    {
         _autoSyncDebounceTimer?.Stop();
-        await TriggerAutoSyncAsync();
+        if (!CanAutoSync) return;
+        if (_autoSyncDebounceTimer == null)
+        {
+            _autoSyncDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+            _autoSyncDebounceTimer.Tick += (_, _) =>
+            {
+                _autoSyncDebounceTimer.Stop();
+                if (!CanAutoSync) return;
+                if (!_autoSync.IsCompleted) { ScheduleAutoSync(); return; }
+                _autoSync = SyncNowAsync();
+            };
+        }
+        _autoSyncDebounceTimer.Start();
+        if (_viewModel != null && !_viewModel.CanUndo) _viewModel.Status = "等待同步";
     }
 
-    private async Task TriggerAutoSyncAsync()
+    private async Task SyncNowAsync()
     {
-        if (_syncService == null || _configService == null || _isAutoSyncRunning)
-        {
-            return;
-        }
-
-        if (!_configService.SyncEnabled || !_configService.AutoSync)
-        {
-            return;
-        }
-
-        _isAutoSyncRunning = true;
-
+        _viewModel!.Status = "正在同步…";
         try
         {
-            var result = await _syncService.ManualSyncAsync();
-            if (!result.Success)
-            {
-                Debug.WriteLine($"[Sync] Auto sync failed: {result.Message}");
-            }
+            var result = await _syncService!.ManualSyncAsync();
+            _viewModel.Status = result.Success ? $"已同步 · {DateTime.Now:HH:mm}" : "未同步 · " + result.Message;
         }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"[Sync] Auto sync exception: {ex.Message}");
-        }
-        finally
-        {
-            _isAutoSyncRunning = false;
-        }
+        catch { _viewModel.Status = "未同步，请在设置中检查连接并重试。"; }
     }
 
-    private void StartDockStatusTimer()
-    {
-        _dockStatusTimer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(10)
-        };
-        _dockStatusTimer.Tick += async (_, _) => await RefreshDockStatusAsync();
-        _dockStatusTimer.Start();
-    }
-
+    private int _dockRequest;
     private async Task RefreshDockStatusAsync()
     {
-        if (_dockWindow == null || _libraryManager == null) return;
-
+        if (_dockWindow == null || _observedDataService == null) return;
+        int request = ++_dockRequest;
         try
         {
-            var notes = await _libraryManager.GetDataService().SearchNotesAsync(string.Empty, "全部", null, SortMode.CreatedDate);
+            var schedule = await _observedDataService.GetPendingScheduleAsync(DateTime.Today);
+            if (request != _dockRequest || _closing) return;
+            _dockWindow.UpdateStatusDistribution(schedule.Overdue, schedule.Today, schedule.Tomorrow, schedule.Other);
+            UpdateReminders(schedule.Reminders);
+        }
+        catch { _viewModel!.Status = "无法刷新待办，请检查库目录。"; }
+    }
 
-            int overdue = 0;
-            int today = 0;
-            int tomorrow = 0;
-            int other = 0;
-            var todayDate = DateTime.Today;
-            var tomorrowDate = todayDate.AddDays(1);
-
-            foreach (var note in notes)
-            {
-                if (!note.TargetDate.HasValue)
-                {
-                    other++;
-                    continue;
-                }
-
-                var target = note.TargetDate.Value.Date;
-                if (target < todayDate) overdue++;
-                else if (target == todayDate) today++;
-                else if (target == tomorrowDate) tomorrow++;
-                else other++;
-            }
-
-            _dockWindow.UpdateStatusDistribution(overdue, today, tomorrow, other);
+    private async void ExitSafely()
+    {
+        if (_closing || Windows.OfType<SettingsWindow>().Any()) return;
+        _closing = true;
+        try
+        {
+            if (!await PrepareSwitchAsync()) { _closing = false; return; }
+            _autoSyncDebounceTimer?.Stop();
+            _mainWindow?.Hide();
+            _managerWindow?.Hide();
+            _notice?.Close();
+            await Task.WhenAll(_dailyBackup, _autoSync);
+            Shutdown();
         }
         catch
         {
-            // Ignore transient read errors from the note store.
+            _closing = false;
+            MessageBox.Show("退出未完成，请检查未保存的笔记、备份和同步状态后重试。", "FlashNote");
         }
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _closing = true;
         _dockStatusTimer?.Stop();
         _autoSyncDebounceTimer?.Stop();
-
-        if (_observedDataService != null)
-        {
-            _observedDataService.NotesChanged -= OnDataServiceNotesChanged;
-        }
-
+        _viewModel?.FlushDraft();
+        if (_observedDataService != null) _observedDataService.NotesChanged -= OnDataServiceNotesChanged;
+        if (_syncService != null) _syncService.LocalFilesChanged -= OnSynced;
         _hotkeyService?.Unregister();
-        _mainWindow?.Close();
-        _managerWindow?.Close();
-        _dockWindow?.Close();
+        _instance?.ReleaseMutex();
+        _instance?.Dispose();
         base.OnExit(e);
     }
 }

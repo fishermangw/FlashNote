@@ -1,316 +1,262 @@
 using System;
+using System.ComponentModel;
 using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media.Animation;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Documents;
 using FlashNote.Models;
 using FlashNote.Services;
-using System.Text.RegularExpressions;
+using Markdig.Renderers;
+using Markdig.Renderers.Wpf;
+using Markdig.Syntax.Inlines;
 
 namespace FlashNote;
 
-public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPropertyChanged
+public partial class StickyNoteWindow : Window, INotifyPropertyChanged
 {
-    private readonly NoteModel _note;
-    private readonly IDataService _dataService;
-    private bool _isEditing = false; // 默认阅读模式
-    private Action? _onClosedCallback; // 关闭时通知主界面刷新
-    private string _renderText = string.Empty;
-    private System.Windows.Media.Brush _dockLampBrush = new SolidColorBrush(Colors.Transparent);
+    private readonly NoteEditSession _session;
+    private readonly Action? _onClosedCallback;
+    private bool _isEditing;
+    private bool _locked;
+    private bool _folded;
+    private bool _allowClose;
+    private Task<bool>? _closing;
+    private Brush _dockLampBrush = Brushes.Transparent;
 
-    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
-
-    public bool IsEditing
-    {
-        get => _isEditing;
-        set 
-        { 
-            _isEditing = value; 
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEditing))); 
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsNotEditing))); 
-
-            if (_isDocked)
-            {
-                AnimateHeight(_isEditing ? _restoredHeight : DockHeight);
-            }
-
-            UpdateToggleButton();
-        }
-    }
-
+    public event PropertyChangedEventHandler? PropertyChanged;
+    public bool IsEditing { get => _isEditing; set => SetEditing(value); }
     public bool IsNotEditing => !_isEditing;
-
-    public string RenderText
-    {
-        get => _renderText;
-        set { _renderText = value; PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(RenderText))); }
-    }
-
-    public System.Windows.Media.Brush DockLampBrush
+    public Brush DockLampBrush
     {
         get => _dockLampBrush;
-        set
+        private set
         {
             _dockLampBrush = value;
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DockLampBrush)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DockLampBrush)));
         }
     }
 
-    public bool ShowDockLamp => _isDocked;
+    public bool ShowDockLamp => _isDocked || _folded;
+    public NoteModel Note => _session.Note;
 
     public string NoteTitle
     {
-        get 
+        get
         {
-            if (string.IsNullOrWhiteSpace(_note.Content)) return "Note";
-            // 获取第一行作为标题
-            var idx = _note.Content.IndexOf('\n');
-            var firstLine = (idx >= 0 ? _note.Content.Substring(0, idx) : _note.Content).Trim();
-            // 移除 Markdown 标记 (简单的 # removal)
-            firstLine = firstLine.TrimStart('#', ' ').Trim();
-            return string.IsNullOrEmpty(firstLine) ? "Note" : firstLine;
+            var text = NoteEditor.Text;
+            var end = text.IndexOfAny(new[] { '\n', '\r' });
+            var title = (end < 0 ? text : text[..end]).TrimStart('#', ' ').Trim();
+            return string.IsNullOrWhiteSpace(title) ? "便签" : title;
         }
     }
-
-    // 绑定用属性（避免与 ContentControl.Content 冲突）
-    public string NoteContent
-    {
-        get => _note.Content;
-        set 
-        { 
-            _note.Content = value;
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NoteContent)));
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NoteTitle)));
-            UpdateRenderText();
-        }
-    }
-
-    public NoteModel Note => _note;
 
     public StickyNoteWindow(NoteModel note, IDataService dataService, Action? onClosedCallback = null)
     {
         InitializeComponent();
-        _note = note;
-        _dataService = dataService;
+        _session = new NoteEditSession(note, dataService, false, NoteEditor, Status);
         _onClosedCallback = onClosedCallback;
-        
-        this.DataContext = this;
-        
-        UpgradeLegacyImage(); // 升级旧版图片数据到 Markdown
-        UpdateRenderText();
+        DataContext = this;
+        NoteEditor.TextChanged += (_, _) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(NoteTitle)));
+        RefreshPreview();
         UpdateDockLamp();
         UpdateToggleButton();
-        
-        // 监听 Model 外部变化
-        _note.PropertyChanged += (s, e) =>
-        {
-            if (e.PropertyName == nameof(NoteModel.Content))
-            {
-                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NoteContent)));
-                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(NoteTitle)));
-                UpdateRenderText();
-            }
-
-            if (e.PropertyName == nameof(NoteModel.TargetDate) || e.PropertyName == nameof(NoteModel.IsDone))
-            {
-                UpdateDockLamp();
-            }
-        };
-
-        this.Loaded += (s, e) => 
+        Loaded += (_, _) =>
         {
             PlayPopAnimation();
-            if (IsEditing) NoteEditor.Focus();
+            if (_isEditing) NoteEditor.Focus();
         };
-
-        // 窗口大小改变时约束图片尺寸
-        ContentGrid.SizeChanged += (s, e) => ConstrainImageSizes();
-
-        // 关闭时通知主界面刷新 (先保存)
-        this.Closed += async (s, e) => 
-        {
-            await _dataService.UpdateNoteAsync(_note);
-            _onClosedCallback?.Invoke();
-        };
-
-        // --- Phase 2: Magnet Docking ---
-        // --- Phase 2: Magnet Docking ---
-        this.LocationChanged += OnLocationChanged;
-        this.MouseEnter += OnWindowMouseEnter;
-        this.MouseLeave += OnWindowMouseLeave;
-        
-        // Manual Drag Handlers
-        this.MouseMove += OnWindowMouseMove;
-        this.MouseLeftButtonUp += OnWindowMouseLeftButtonUp;
+        LocationChanged += OnLocationChanged;
+        MouseEnter += OnWindowMouseEnter;
+        MouseLeave += OnWindowMouseLeave;
+        MouseMove += OnWindowMouseMove;
+        MouseLeftButtonUp += OnWindowMouseLeftButtonUp;
     }
 
-    // --- Magnet Docking Logic ---
-    private bool _isDocked = false;
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (_allowClose || e.Cancel) return;
+        e.Cancel = true;
+        if (_closing == null) Dispatcher.InvokeAsync(SaveAndCloseAsync);
+    }
+
+    public Task<bool> SaveAndCloseAsync() => _closing ??= CloseCoreAsync();
+
+    private async Task<bool> CloseCoreAsync()
+    {
+        // 避免在 OnClosing 内重入 Close，也让并发的退出、切库请求等待同一次保存。
+        await Task.Yield();
+        IsEnabled = false;
+        if (!await _session.FinishAsync(this))
+        {
+            IsEnabled = true;
+            _closing = null;
+            if (_folded) SetFolded(false);
+            _locked = false;
+            LockItem.IsChecked = false;
+            UpdateResizeMode();
+            SetEditing(true);
+            return false;
+        }
+
+        _allowClose = true;
+        Close();
+        if (_session.HasSavedChanges) _onClosedCallback?.Invoke();
+        return true;
+    }
+
+    private void OnOptionsClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && button.ContextMenu is ContextMenu menu)
+        {
+            menu.PlacementTarget = button;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
+        }
+    }
+
+    private void OnOpacityClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem item && int.TryParse(item.Tag?.ToString(), out var percent))
+        {
+            BeginAnimation(OpacityProperty, null);
+            Opacity = Math.Clamp(percent / 100d, .55, 1);
+        }
+    }
+
+    private void OnLockClick(object sender, RoutedEventArgs e)
+    {
+        _locked = ((MenuItem)sender).IsChecked;
+        if (_locked && IsEditing) SetEditing(false);
+        UpdateToggleButton();
+        UpdateResizeMode();
+    }
+
+    private void OnToggleFold(object sender, RoutedEventArgs e) => SetFolded(!_folded);
+
+    private void SetFolded(bool folded)
+    {
+        if (folded && !_isDocked) _restoredHeight = Math.Max(100, ActualHeight);
+        _folded = folded;
+        FoldButton.Content = folded ? "+" : "−";
+        FoldButton.ToolTip = folded ? "展开" : "折叠";
+        ContentGrid.Visibility = folded ? Visibility.Collapsed : Visibility.Visible;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowDockLamp)));
+        AnimateHeight(folded ? DockHeight : _restoredHeight);
+        UpdateResizeMode();
+    }
+
+    private void UpdateResizeMode() =>
+        ResizeMode = _locked || _folded || _isDocked ? ResizeMode.NoResize : ResizeMode.CanResizeWithGrip;
+
+    private bool _isDocked;
     private double _restoredHeight = 500;
     private double _restoredWidth = 400;
-    private const double DockThreshold = 30; // Increased Sensitivity
-    private const double DockHeight = 54; 
-    private const double DockWidth = 300; // Locked width 300
-    private const double WindowMargin = 10;
-    
-    // Manual Drag State
-    private bool _isDragging = false;
+    private const double DockHeight = 54;
+    private const double DockWidth = 300;
+    private bool _isDragging;
     private System.Drawing.Point _dragStartScreenPos;
-    private System.Windows.Point _windowStartPos;
+    private Point _windowStartPos;
 
     private void OnLocationChanged(object? sender, EventArgs e)
     {
-        // Disable automatic Logic while dragging manually to prevent fighting
-        if (_isDragging) return;
-        
-        // Logic for programmatic moves or other triggers
-        CheckDockState(this.Top);
+        if (_isDragging || _locked || _folded || Left <= -32000) return;
+        var snapped = SnapTop(Top);
+        if (snapped != Top) Top = snapped;
     }
 
-    private void CheckDockState(double top)
+    private double SnapTop(double top)
     {
-         if (this.Left <= -32000) return;
-
-        if (top < DockThreshold && !_isDocked)
+        var workTop = WpfScreenHelper.Screen.GetScreenFrom(this).WorkingArea.Top;
+        var docked = top < workTop + (_isDocked ? 54 : 30);
+        if (_isDocked != docked)
         {
-            _isDocked = true;
-            _restoredHeight = this.Height < 100 ? 500 : this.Height;
-            _restoredWidth = this.Width < 100 ? 400 : this.Width;
-            
-            // Snap visual if NOT dragging (if dragging, MouseMove handles it)
-            if (!_isDragging) this.Top = -WindowMargin;
-            
-            AnimateDimensions(DockWidth, DockHeight);
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
+            if (docked)
+            {
+                _restoredHeight = Math.Max(100, Height);
+                _restoredWidth = Width;
+            }
+            _isDocked = docked;
+            UpdateResizeMode();
+            AnimateDimension(WidthProperty, docked ? DockWidth : _restoredWidth);
+            AnimateHeight(docked && !IsEditing ? DockHeight : _restoredHeight);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowDockLamp)));
             UpdateDockLamp();
         }
-        else if (top > (DockHeight - WindowMargin) + 5 && _isDocked)
-        {
-            _isDocked = false;
-            // Undock: Keep the DockWidth (300), restore Height
-            AnimateHeight(_restoredHeight);
-            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
-        }
+
+        return docked ? workTop - 10 : top;
     }
 
     private void StartDrag(MouseButtonEventArgs e)
     {
-        if (e.LeftButton == MouseButtonState.Pressed)
-        {
-            _isDragging = true;
-            _dragStartScreenPos = System.Windows.Forms.Cursor.Position;
-            _windowStartPos = new System.Windows.Point(this.Left, this.Top);
-            this.CaptureMouse();
-        }
+        if (_locked || e.LeftButton != MouseButtonState.Pressed) return;
+        e.Handled = true;
+        _dragStartScreenPos = System.Windows.Forms.Cursor.Position;
+        _windowStartPos = new Point(Left, Top);
+        _isDragging = CaptureMouse();
     }
 
-    private void OnWindowMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    private void OnWindowMouseMove(object sender, MouseEventArgs e)
     {
-        if (_isDragging)
+        if (!_isDragging) return;
+        if (e.LeftButton != MouseButtonState.Pressed || !IsMouseCaptured)
         {
-            var currentScreenPos = System.Windows.Forms.Cursor.Position;
-            double diffX = currentScreenPos.X - _dragStartScreenPos.X;
-            double diffY = currentScreenPos.Y - _dragStartScreenPos.Y;
-
-            double newLeft = _windowStartPos.X + diffX;
-            double newTop = _windowStartPos.Y + diffY;
-
-            // Apply Magnet Logic during drag
-            if (newTop < DockThreshold)
-            {
-                // Snap to top
-                newTop = -WindowMargin;
-                if (!_isDocked)
-                {
-                    _isDocked = true;
-                    // Save dimensions if we weren't already docked? 
-                    // Need to be careful not to save docked dimensions.
-                     if (this.Height > 100) _restoredHeight = this.Height;
-                     if (this.Width > 200 && Math.Abs(this.Width - DockWidth) > 1) _restoredWidth = this.Width;
-
-                     AnimateDimensions(DockWidth, DockHeight);
-                     PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
-                     UpdateDockLamp();
-                }
-            }
-            else
-            {
-                // Undock threshold
-                if (_isDocked && newTop > (DockHeight - WindowMargin) + 10)
-                {
-                    _isDocked = false;
-                    // Undock: Keep DockWidth (300) to prevent flicker, Restore Height
-                    AnimateHeight(_restoredHeight);
-                    PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ShowDockLamp)));
-                }
-            }
-
-            this.Left = newLeft;
-            this.Top = newTop;
+            _isDragging = false;
+            ReleaseMouseCapture();
+            return;
         }
+
+        var pointer = System.Windows.Forms.Cursor.Position;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var top = _windowStartPos.Y + (pointer.Y - _dragStartScreenPos.Y) / dpi.DpiScaleY;
+        Left = _windowStartPos.X + (pointer.X - _dragStartScreenPos.X) / dpi.DpiScaleX;
+        Top = _folded ? top : SnapTop(top);
     }
 
     private void OnWindowMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_isDragging)
+        if (!_isDragging) return;
+        _isDragging = false;
+        ReleaseMouseCapture();
+    }
+
+    private void OnWindowMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (_isDocked && !_folded) AnimateHeight(_restoredHeight);
+    }
+
+    private void OnWindowMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (_isDocked && !_folded && !IsEditing) AnimateHeight(DockHeight);
+    }
+
+    private void AnimateHeight(double height) => AnimateDimension(HeightProperty, height);
+
+    private void AnimateDimension(DependencyProperty property, double target)
+    {
+        var from = (double)GetValue(property);
+        SetCurrentValue(property, target);
+        BeginAnimation(property, new DoubleAnimation(from, target, TimeSpan.FromMilliseconds(200))
         {
-            _isDragging = false;
-            this.ReleaseMouseCapture();
-        }
-    }
-
-
-    private void OnWindowMouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        if (_isDocked)
-        {
-            // Expand (Restore Height ONLY, Keep Width Locked)
-            AnimateHeight(_restoredHeight);
-            // Also bring to front just in case?
-            this.Topmost = true;
-        }
-    }
-
-    private void OnWindowMouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
-    {
-        if (_isDocked && !IsEditing)
-        {
-            // Collapse (Height ONLY)
-            AnimateHeight(DockHeight);
-        }
-    }
-
-    private void AnimateDimensions(double targetWidth, double targetHeight)
-    {
-        var duration = TimeSpan.FromMilliseconds(250);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-
-        var animH = new DoubleAnimation(targetHeight, duration) { EasingFunction = ease };
-        var animW = new DoubleAnimation(targetWidth, duration) { EasingFunction = ease };
-
-        this.BeginAnimation(Window.HeightProperty, animH);
-        this.BeginAnimation(Window.WidthProperty, animW);
-    }
-
-    private void AnimateHeight(double targetHeight)
-    {
-        var duration = TimeSpan.FromMilliseconds(250);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        var anim = new DoubleAnimation(targetHeight, duration) { EasingFunction = ease };
-        this.BeginAnimation(Window.HeightProperty, anim);
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+            FillBehavior = FillBehavior.Stop
+        });
     }
 
     private void UpdateDockLamp()
     {
-        if (!_note.TargetDate.HasValue || _note.IsDone)
+        if (!Note.TargetDate.HasValue || Note.IsDone)
         {
             DockLampBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#66C18C"));
             return;
         }
 
-        var target = _note.TargetDate.Value.Date;
+        var target = Note.TargetDate.Value.Date;
         var today = DateTime.Today;
 
         if (target < today)
@@ -332,212 +278,129 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
     }
 
 
-    // --- 模式切换 ---
-    
-    // ... (unchanged)
-
-    // --- 图片路径处理 ---
-
-    private void UpdateRenderText()
+    // 通过 Markdown 语法树处理图片，包括引用式链接。任何原始 URL 都不会交给 WPF 图片解码器。
+    private sealed class LocalImageRenderer(string libraryPath) : WpfObjectRenderer<LinkInline>
     {
-        if (string.IsNullOrEmpty(_note.Content))
+        private int _imagesRendered;
+
+        protected override void Write(WpfRenderer renderer, LinkInline link)
         {
-            RenderText = "";
-            return;
-        }
-
-        string imageFolder = ImageService.ImageFolder ?? "";
-        
-        // 构建绝对 file:// URI (用于 Markdig.Wpf 图片加载)
-        string absImageFolder = imageFolder.Replace("\\", "/");
-        if (!absImageFolder.EndsWith("/")) absImageFolder += "/";
-        string fileUri = "file:///" + absImageFolder;
-
-        string processed = _note.Content;
-        
-        // 1. Fix Line Breaks: Markdown requires double space or two newlines for a hard break. 
-        // We replace single newline with double space + newline to enforce hard break.
-        processed = processed.Replace("\r\n", "\n").Replace("\n", "  \n");
-
-        // 2. Replace Markdown中的相对路径
-        processed = processed.Replace("../images/", fileUri);
-        
-        // 3. 兼容旧数据：如果 ImageName 有值但内容中没有图片链接，追加图片
-        if (!string.IsNullOrEmpty(_note.ImageName) 
-            && !_note.Content.Contains("!["))
-        {
-            string imgName = _note.ImageName;
-            // ImageName 可能是相对路径 ../images/xxx 或纯文件名
-            if (imgName.StartsWith("../images/"))
-                imgName = imgName.Substring("../images/".Length);
-            
-            string imgPath = fileUri + imgName;
-            // 强制换行，确保图片独占一行（避免内联显示在文字右侧）
-            processed += $"\n\n![image]({imgPath})";
-        }
-        
-        RenderText = processed;
-    }
-
-    /// <summary>
-    /// 约束阅读模式中图片的最大宽度，使其适应容器大小
-    /// </summary>
-    private void ConstrainImageSizes()
-    {
-        if (NoteViewer?.Document == null) return;
-        
-        // 统一固定宽度，适应 400px 窗口
-        double maxWidth = 360;
-
-        foreach (var block in NoteViewer.Document.Blocks)
-        {
-            if (block is BlockUIContainer container 
-                && container.Child is System.Windows.Controls.Image img)
+            if (!link.IsImage)
             {
-                img.MaxWidth = maxWidth;
-                img.Stretch = System.Windows.Media.Stretch.Uniform;
-                img.StretchDirection = System.Windows.Controls.StretchDirection.DownOnly;
+                renderer.WriteChildren(link);
+                return;
             }
-            // 遍历 Paragraph 中的 InlineUIContainer（行内图片）
-            else if (block is Paragraph para)
+
+            if (_imagesRendered++ < 30 && ImageService.GetFullPath(link.Url, libraryPath) is string path)
             {
-                foreach (var inline in para.Inlines)
+                try
                 {
-                    if (inline is InlineUIContainer iuc 
-                        && iuc.Child is System.Windows.Controls.Image inlineImg)
-                    {
-                        inlineImg.MaxWidth = maxWidth;
-                        inlineImg.Stretch = System.Windows.Media.Stretch.Uniform;
-                        inlineImg.StretchDirection = System.Windows.Controls.StretchDirection.DownOnly;
-                    }
+                    using var file = File.OpenRead(path);
+                    var frame = BitmapFrame.Create(file, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                    if ((long)frame.PixelWidth * frame.PixelHeight > 32_000_000)
+                        throw new InvalidDataException();
+                    var width = frame.PixelWidth;
+                    var height = frame.PixelHeight;
+                    file.Position = 0;
+                    var bitmap = new BitmapImage();
+                    bitmap.BeginInit();
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    if (height > width) bitmap.DecodePixelHeight = Math.Min(height, 720);
+                    else bitmap.DecodePixelWidth = Math.Min(width, 720);
+                    bitmap.StreamSource = file;
+                    bitmap.EndInit();
+                    bitmap.Freeze();
+                    var image = new Image { Source = bitmap, MaxWidth = 240, MaxHeight = 280, Stretch = Stretch.Uniform };
+                    renderer.WriteInline(new InlineUIContainer(image));
+                    return;
+                }
+                catch (Exception)
+                {
+                    // 无效图片不影响其余正文预览。
                 }
             }
+            renderer.WriteText("[图片不可用]");
         }
     }
 
-    private async void OnContentChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    private sealed class PlainAutoLinkRenderer : WpfObjectRenderer<AutolinkInline>
     {
-        UpdateImageNameFromContent(); // 实时解析图片引用
-        await _dataService.UpdateNoteAsync(_note);
+        protected override void Write(WpfRenderer renderer, AutolinkInline link) => renderer.WriteText(link.Url);
     }
 
-    /// <summary>
-    /// 将旧版 ImageName 数据转换为 Markdown 格式插入内容
-    /// </summary>
-    private void UpgradeLegacyImage()
+    private void RefreshPreview()
     {
-        if (!string.IsNullOrEmpty(_note.ImageName) && !_note.Content.Contains("!["))
+        var source = NoteEditor.Text;
+        if (source.Length > ImageService.MaxPreviewLength)
         {
-            string imgName = _note.ImageName;
-            if (imgName.StartsWith("../images/")) imgName = imgName.Substring("../images/".Length);
-            else if (imgName.Contains("/") || imgName.Contains("\\")) imgName = Path.GetFileName(imgName);
-            
-            // 追加 Markdown 图片链接
-            // 直接修改 NoteContent 属性以触发更新
-            NoteContent = (_note.Content + $"\n\n![image](../images/{imgName})").TrimStart();
+            NoteViewer.Document = new FlowDocument(new Paragraph(new Run(
+                source[..ImageService.MaxPreviewLength] + "…（长文已截断预览，请进入编辑查看完整内容）")));
+            return;
+        }
+        try
+        {
+            if (!source.Contains("![") && Note.FullPath is string cover)
+                source += $"\n\n![image](<../images/{Path.GetFileName(cover)}>)";
+            var pipeline = ImageService.PreviewPipeline;
+            var renderer = new WpfRenderer();
+            pipeline.Setup(renderer);
+            renderer.ObjectRenderers.Insert(0, new LocalImageRenderer(Note.LibraryPath));
+            renderer.ObjectRenderers.Insert(0, new PlainAutoLinkRenderer());
+            renderer.Render(Markdig.Markdown.Parse(source, pipeline));
+            NoteViewer.Document = renderer.Document;
+        }
+        catch (Exception)
+        {
+            NoteViewer.Document = new FlowDocument(new Paragraph(new Run(source)));
         }
     }
-
-    /// <summary>
-    /// 解析内容中的第一个图片链接并更新 ImageName
-    /// </summary>
-    private void UpdateImageNameFromContent()
-    {
-        // 匹配 ![alt](path)
-        var match = Regex.Match(_note.Content, @"!\[.*?\]\((.*?)\)");
-        string? newImageName = null;
-
-        if (match.Success)
-        {
-             string path = match.Groups[1].Value;
-             // 提取文件名 (假设所有图片都在 images 文件夹)
-             string fileName = Path.GetFileName(path); 
-             if (!string.IsNullOrEmpty(fileName))
-             {
-                 newImageName = fileName;
-             }
-        }
-        
-        // 如果 ImageName 发生变化 (新增、删除或更改图片)
-        if (_note.ImageName != newImageName)
-        {
-            _note.ImageName = newImageName ?? string.Empty; 
-        }
-    }
-
-    // --- 模式切换 ---
 
     private void OnToggleModeClick(object sender, RoutedEventArgs e)
     {
-        IsEditing = !IsEditing;
-        if (IsEditing)
-        {
-            // Fix Empty Line Issue: Trim leading whitespace when entering edit mode
-            // Use NoteContent directly to avoid View binding timing issues
-            if (!string.IsNullOrEmpty(NoteContent))
-            {
-                string trimmed = NoteContent.TrimStart();
-                if (NoteContent != trimmed)
-                {
-                    NoteContent = trimmed;
-                }
-            }
+        if (_locked) return;
+        if (_folded) SetFolded(false);
+        SetEditing(!IsEditing);
+    }
 
-            Dispatcher.BeginInvoke(new Action(() => 
-            {
-                NoteEditor.Focus();
-                NoteEditor.Select(NoteEditor.Text?.Length ?? 0, 0);
-            }));
+    private void SetEditing(bool editing)
+    {
+        _isEditing = editing;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsEditing)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsNotEditing)));
+        UpdateToggleButton();
+        if (editing)
+        {
+            if (_isDocked) AnimateHeight(_restoredHeight);
+            NoteEditor.Focus();
+            NoteEditor.CaretIndex = NoteEditor.Text.Length;
         }
         else
         {
-            // 切换到阅读模式时，延迟约束图片大小（等待文档渲染完成）
-            Dispatcher.BeginInvoke(new Action(ConstrainImageSizes), System.Windows.Threading.DispatcherPriority.Loaded);
+            RefreshPreview();
         }
     }
 
     private void UpdateToggleButton()
     {
-        if (ModeToggleBtn != null)
-        {
-            ModeToggleBtn.Content = _isEditing ? "☷" : "✎";
-            ModeToggleBtn.ToolTip = _isEditing ? "切换到阅读模式" : "切换到编辑模式";
-        }
+        ModeToggleBtn.IsEnabled = !_locked;
+        ModeToggleBtn.Content = _locked ? "锁" : IsEditing ? "☷" : "✎";
+        ModeToggleBtn.ToolTip = _locked ? "已锁定，请在便签选项中解锁" : IsEditing ? "切换到阅读模式" : "切换到编辑模式";
     }
 
-    // --- 图片路径处理 ---
-
-
-
-    // --- 图片粘贴 ---
-
-    private void OnEditorPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    private async void OnEditorPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.V && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (e.Key == Key.V)
+            e.Handled = ImageService.TryPasteImage(this, NoteEditor, Note.LibraryPath);
+        else if (e.Key == Key.S)
         {
-            if (System.Windows.Clipboard.ContainsImage())
-            {
-                e.Handled = true;
-                string fileName = ImageService.SaveImageFromClipboard();
-                if (!string.IsNullOrEmpty(fileName))
-                {
-                    InsertTextAtCaret($"![image](../images/{fileName})");
-                }
-            }
+            e.Handled = true;
+            await _session.FlushAsync();
         }
     }
 
-    private void OnInsertImageFromMenu(object sender, RoutedEventArgs e)
-    {
-        if (System.Windows.Clipboard.ContainsImage())
-        {
-            string fileName = ImageService.SaveImageFromClipboard();
-            if (!string.IsNullOrEmpty(fileName))
-            {
-                InsertTextAtCaret($"![image](../images/{fileName})");
-            }
-        }
-    }
+    private void OnInsertImageFromMenu(object sender, RoutedEventArgs e) =>
+        ImageService.TryPasteImage(this, NoteEditor, Note.LibraryPath);
 
     // --- Markdown 语法快捷插入 ---
 
@@ -646,7 +509,7 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
         string text = NoteEditor.Text;
         
         // 找到当前行的开始位置
-        int lineStart = text.LastIndexOf('\n', Math.Max(0, caretIndex - 1)) + 1;
+        int lineStart = caretIndex == 0 ? 0 : text.LastIndexOf('\n', caretIndex - 1) + 1;
         
         NoteEditor.Text = text.Insert(lineStart, prefix);
         NoteEditor.CaretIndex = caretIndex + prefix.Length;
@@ -665,7 +528,7 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
     {
         if (e.ClickCount == 2)
         {
-            this.Close();
+            if (!_locked) SetFolded(!_folded);
         }
         else if (e.ButtonState == MouseButtonState.Pressed)
         {
@@ -690,21 +553,11 @@ public partial class StickyNoteWindow : Window, System.ComponentModel.INotifyPro
         }
     }
 
-    private void OnCloseClick(object sender, RoutedEventArgs e)
-    {
-        var fadeAnim = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(150));
-        fadeAnim.Completed += (s, _) => this.Close();
-        
-        var scaleAnim = new DoubleAnimation(1.0, 0.8, TimeSpan.FromMilliseconds(150));
-        
-        this.BeginAnimation(Window.OpacityProperty, fadeAnim);
-        WindowScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleXProperty, scaleAnim);
-        WindowScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleYProperty, scaleAnim);
-    }
+    private async void OnCloseClick(object sender, RoutedEventArgs e) => await SaveAndCloseAsync();
 
     private void PlayPopAnimation()
     {
-        var fadeAnim = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200));
+        var fadeAnim = new DoubleAnimation(0, Opacity, TimeSpan.FromMilliseconds(200)) { FillBehavior = FillBehavior.Stop };
         var scaleAnim = new DoubleAnimation(0.3, 1.0, TimeSpan.FromMilliseconds(600))
         {
             EasingFunction = new ElasticEase 

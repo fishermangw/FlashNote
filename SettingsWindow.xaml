@@ -1,217 +1,210 @@
 <Window x:Class="FlashNote.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="clr-namespace:FlashNote"
-        Title="Settings"
-        Width="520"
-        Height="390"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        ResizeMode="NoResize"
-        ShowInTaskbar="False"
-        Topmost="True">
-    <Border Background="{DynamicResource HeaderBackground}" CornerRadius="12" Margin="10" BorderBrush="#8C9AA5B0" BorderThickness="1.2">
-        <Border.Effect>
-            <DropShadowEffect Color="#95A1AC" BlurRadius="22" ShadowDepth="0" Opacity="0.38"/>
-        </Border.Effect>
-
-        <Grid Margin="16">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-
-            <DockPanel Grid.Row="0">
-                <TextBlock Text="设置中心" Foreground="{DynamicResource PrimaryText}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <Button DockPanel.Dock="Right"
-                        Click="OnCloseClick"
-                        Content="✕"
-                        Width="28"
-                        Height="28"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        Foreground="{DynamicResource SecondaryText}"
-                        Cursor="Hand"/>
+        Title="FlashNote 设置" Width="560" Height="568" MinWidth="430" MinHeight="320"
+        Background="{DynamicResource WindowBackground}" Foreground="{DynamicResource PrimaryText}"
+        FontSize="14" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Closing="OnClosingSettings">
+    <Window.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Section" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,16,0,6"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Margin" Value="0,6,0,4"/>
+            <Setter Property="Foreground" Value="{DynamicResource DateTodayColor}"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+            <Setter Property="Margin" Value="0,9,0,0"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="MinHeight" Value="30"/>
+            <Setter Property="Padding" Value="6,3"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Margin" Value="0,10,8,0"/>
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+            <Setter Property="Background" Value="{DynamicResource HoverBackground}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="ButtonSurface" CornerRadius="6" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ButtonSurface" Property="Opacity" Value="0.8"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ButtonSurface" Property="Opacity" Value="0.62"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="ButtonSurface" Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="#176B52"/>
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryText}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Tab" BorderThickness="0,0,0,3" Background="Transparent" Padding="12,10">
+                            <ContentPresenter ContentSource="Header"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Tab" Property="Background" Value="{DynamicResource HoverBackground}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource SelectedBorder}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="{DynamicResource HeaderBackground}" Padding="20,12">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="关闭" Margin="12,0,0,0"
+                        IsCancel="True"/>
+                <TextBlock x:Name="Status" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
             </DockPanel>
-
-            <TabControl Grid.Row="1" Margin="0,14,0,0" Background="Transparent" BorderThickness="0">
-                <TabItem Header="基础">
-                    <StackPanel Margin="8,12,8,8">
-                        <TextBlock Text="语言" Foreground="{DynamicResource PrimaryText}" FontSize="13"/>
-                        <ComboBox Margin="0,6,0,0"
-                                  Width="180"
-                                  HorizontalAlignment="Left"
-                                  SelectedValuePath="Tag"
-                                  SelectedValue="{Binding SelectedLanguage}">
-                            <ComboBoxItem Content="简体中文" Tag="zh-CN"/>
-                            <ComboBoxItem Content="English" Tag="en-US"/>
-                        </ComboBox>
-
-                        <TextBlock Text="便签字体大小" Foreground="{DynamicResource PrimaryText}" FontSize="13" Margin="0,16,0,0"/>
-                        <DockPanel Margin="0,8,0,0" LastChildFill="True">
-                            <Button Width="30" Height="26" Content="-"
-                                    Command="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=MainViewModel.DecreaseFontSizeCommand}"
-                                    Background="{DynamicResource HoverBackground}" BorderThickness="0"
-                                    Foreground="{DynamicResource PrimaryText}" Cursor="Hand"/>
-                            <TextBlock DockPanel.Dock="Right"
-                                       Text="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=MainViewModel.NoteFontSize, StringFormat=F0}"
-                                       Foreground="{DynamicResource SecondaryText}" Margin="8,0,0,0"
-                                       VerticalAlignment="Center"/>
-                            <Button DockPanel.Dock="Right" Width="30" Height="26" Content="+"
-                                    Command="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=MainViewModel.IncreaseFontSizeCommand}"
-                                    Background="{DynamicResource HoverBackground}" BorderThickness="0"
-                                    Foreground="{DynamicResource PrimaryText}" Cursor="Hand" Margin="8,0,0,0"/>
-                            <Slider Minimum="10" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"
-                                    Margin="8,0,8,0"
-                                    Value="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=MainViewModel.NoteFontSize, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                        </DockPanel>
-
-                        <Button Content="保存基础设置"
-                                Width="110"
-                                Height="30"
-                                Margin="0,16,0,0"
-                                HorizontalAlignment="Left"
-                                Click="OnSaveBasicClick"
-                                Background="{DynamicResource HoverBackground}"
-                                BorderThickness="0"
-                                Foreground="{DynamicResource PrimaryText}"
-                                Cursor="Hand"/>
-                    </StackPanel>
-                </TabItem>
-
-                <TabItem Header="外观">
-                    <StackPanel Margin="8,12,8,8">
-                        <TextBlock Text="主题" Foreground="{DynamicResource PrimaryText}" FontSize="13"/>
-                        <ComboBox Margin="0,6,0,0"
-                                  Width="220"
-                                  HorizontalAlignment="Left"
-                                  SelectedValuePath="Tag"
-                                  SelectedValue="{Binding SelectedThemeId}">
+        </Border>
+        <TabControl x:Name="Tabs" Margin="10,4,10,0" BorderThickness="0"
+                    Background="Transparent" Foreground="{DynamicResource PrimaryText}">
+            <TabItem Header="常规">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12,0,12,16">
+                        <TextBlock Text="快速输入快捷键" Style="{StaticResource Section}"/>
+                        <TextBox x:Name="HotkeyBox" MaxLength="32" AutomationProperties.Name="快速输入快捷键"/>
+                        <TextBlock Text="例如 Shift+Space 或 Ctrl+Alt+N。保存时会检查快捷键冲突。" Style="{StaticResource Hint}"/>
+                        <CheckBox x:Name="InheritTagBox" Content="新笔记沿用上次使用的标签"/>
+                        <CheckBox x:Name="SubmitOnDateBox" Content="选择日期时直接发送已输入的内容"/>
+                        <CheckBox x:Name="RemindersBox" Content="启用到期提醒"/>
+                        <TextBlock Text="仅在应用运行时提醒。快记支持“今天 15:30”“明天下午三点”“30分钟后”。"
+                                   Style="{StaticResource Hint}"/>
+                        <TextBlock Text="外观" Style="{StaticResource Section}"/>
+                        <ComboBox x:Name="ThemeBox" SelectedValuePath="Tag" Height="30" AutomationProperties.Name="主题">
                             <ComboBoxItem Content="默认" Tag="default"/>
                             <ComboBoxItem Content="灰阶" Tag="classic-gray"/>
-                            <ComboBoxItem Content="高对比" Tag="high-contrast"/>
+                            <ComboBoxItem Content="高对比度" Tag="high-contrast"/>
                         </ComboBox>
-
-                        <TextBlock Text="当前版本先保留主题参数与导入导出能力接口，后续接入完整皮肤包。"
-                                   TextWrapping="Wrap"
-                                   Margin="0,12,0,0"
-                                   Foreground="{DynamicResource SecondaryText}"/>
-
-                        <Button Content="保存外观设置"
-                                Width="110"
-                                Height="30"
-                                Margin="0,16,0,0"
-                                HorizontalAlignment="Left"
-                                Click="OnSaveAppearanceClick"
-                                Background="{DynamicResource HoverBackground}"
-                                BorderThickness="0"
-                                Foreground="{DynamicResource PrimaryText}"
-                                Cursor="Hand"/>
+                        <DockPanel Margin="0,14,0,6">
+                            <TextBlock Text="便签字号"/>
+                            <TextBlock DockPanel.Dock="Right" Width="24" TextAlignment="Right"
+                                       Text="{Binding ElementName=SizeSlider, Path=Value, StringFormat=F0}"/>
+                            <Slider x:Name="SizeSlider" Margin="14,0,6,0" Minimum="10" Maximum="30"
+                                    IsSnapToTickEnabled="True" TickFrequency="1" AutomationProperties.Name="便签字号"/>
+                        </DockPanel>
+                        <Button Content="保存常规设置" Style="{StaticResource Primary}"
+                                HorizontalAlignment="Left" Click="OnSaveBasicClick"/>
                     </StackPanel>
-                </TabItem>
-
-                <TabItem Header="账户">
-                    <StackPanel Margin="8,12,8,8">
-                        <TextBlock Text="Gitee 用户 ID" Foreground="{DynamicResource PrimaryText}" FontSize="13"/>
-                        <TextBox Margin="0,6,0,0" Width="260" HorizontalAlignment="Left"
-                                 Text="{Binding UserIdInput, UpdateSourceTrigger=PropertyChanged}"/>
-
-                        <TextBlock Text="显示名称" Foreground="{DynamicResource PrimaryText}" FontSize="13" Margin="0,10,0,0"/>
-                        <TextBox Margin="0,6,0,0" Width="260" HorizontalAlignment="Left"
-                                 Text="{Binding DisplayNameInput, UpdateSourceTrigger=PropertyChanged}"/>
-
-                        <TextBlock Text="访问令牌" Foreground="{DynamicResource PrimaryText}" FontSize="13" Margin="0,10,0,0"/>
-                        <TextBox Margin="0,6,0,0" Width="260" HorizontalAlignment="Left"
-                                 Text="{Binding AccessTokenInput, UpdateSourceTrigger=PropertyChanged}"/>
-
-                        <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
-                            <Button Content="登录/更新"
-                                    Width="90"
-                                    Height="30"
-                                    Click="OnSignInClick"
-                                    Background="{DynamicResource HoverBackground}"
-                                    BorderThickness="0"
-                                    Foreground="{DynamicResource PrimaryText}"
-                                    Cursor="Hand"/>
-                            <Button Content="退出登录"
-                                    Width="90"
-                                    Height="30"
-                                    Margin="8,0,0,0"
-                                    Click="OnSignOutClick"
-                                    Background="{DynamicResource HoverBackground}"
-                                    BorderThickness="0"
-                                    Foreground="{DynamicResource PrimaryText}"
-                                    Cursor="Hand"/>
-                        </StackPanel>
-
-                        <TextBlock Margin="0,12,0,0" Foreground="{DynamicResource SecondaryText}" TextWrapping="Wrap"
-                                   Text="{Binding AccountStatusText}"/>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="笔记库与备份">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12,0,12,16">
+                        <TextBlock Text="本地笔记库" Style="{StaticResource Section}"/>
+                        <TextBlock Text="打开已有目录，或把备份恢复到独立的新目录。"/>
+                        <WrapPanel>
+                            <Button Content="打开已有库" Tag="open" Click="OnManageLibraryClick"/>
+                            <Button Content="导出当前库" Tag="export" Click="OnManageLibraryClick"/>
+                            <Button Content="从备份恢复" Tag="restore" Click="OnManageLibraryClick"/>
+                        </WrapPanel>
+                        <TextBlock Text="自动备份" Style="{StaticResource Section}"/>
+                        <CheckBox x:Name="AutoBackupBox" Content="启用每日本地备份"/>
+                        <TextBlock Text="备份保存在笔记库的 .backups 目录，保留最近 7 天。建议另存一份到其他存储设备。"
+                                   Style="{StaticResource Hint}"/>
+                        <Button Content="保存备份设置" Style="{StaticResource Primary}"
+                                HorizontalAlignment="Left" Click="OnSaveBackupClick"/>
+                        <TextBlock Text="隐私提示" Style="{StaticResource Section}"/>
+                        <TextBlock Text="ZIP 备份未经加密，含笔记、软删除记录、图片和标签。请妥善保管，避免放入公共目录。"/>
                     </StackPanel>
-                </TabItem>
-
-                <TabItem Header="同步">
-                    <StackPanel Margin="8,12,8,8">
-                        <TextBlock Text="仓库 URL" Foreground="{DynamicResource PrimaryText}" FontSize="13"/>
-                        <TextBox Margin="0,6,0,0" Width="360" HorizontalAlignment="Left"
-                                 Text="{Binding SyncRepositoryUrlInput, UpdateSourceTrigger=PropertyChanged}"/>
-
-                        <TextBlock Text="仓库名" Foreground="{DynamicResource PrimaryText}" FontSize="13"/>
-                        <TextBox Margin="0,6,0,0" Width="220" HorizontalAlignment="Left"
-                                 Text="{Binding SyncRepositoryNameInput, UpdateSourceTrigger=PropertyChanged}"/>
-
-                        <TextBlock Text="分支" Foreground="{DynamicResource PrimaryText}" FontSize="13" Margin="0,8,0,0"/>
-                        <TextBox Margin="0,6,0,0" Width="140" HorizontalAlignment="Left"
-                                 Text="{Binding SyncBranchInput, UpdateSourceTrigger=PropertyChanged}"/>
-
-                        <CheckBox Content="启用云同步（测试）"
-                                  Margin="0,10,0,0"
-                                  IsChecked="{Binding SyncEnabled, Mode=TwoWay}"
-                                  Checked="OnSyncOptionChanged"
-                                  Unchecked="OnSyncOptionChanged"
-                                  Foreground="{DynamicResource PrimaryText}"/>
-
-                        <CheckBox Content="自动同步（测试）"
-                                  Margin="0,8,0,0"
-                                  IsChecked="{Binding AutoSync, Mode=TwoWay}"
-                                  Checked="OnSyncOptionChanged"
-                                  Unchecked="OnSyncOptionChanged"
-                                  Foreground="{DynamicResource PrimaryText}"/>
-
-                        <Button Content="手动同步"
-                                Width="100"
-                                Height="30"
-                                Margin="0,14,0,0"
-                                HorizontalAlignment="Left"
-                                Click="OnManualSyncClick"
-                                IsEnabled="{Binding CanManualSync}"
-                                Background="{DynamicResource HoverBackground}"
-                                BorderThickness="0"
-                                Foreground="{DynamicResource PrimaryText}"
-                                Cursor="Hand"/>
-
-                        <TextBlock Margin="0,10,0,0"
-                                   Foreground="{DynamicResource SecondaryText}"
-                                   TextWrapping="Wrap"
-                                   Text="{Binding RemoteRootPreview}"/>
-
-                        <TextBlock Margin="0,12,0,0" Foreground="{DynamicResource SecondaryText}" TextWrapping="Wrap"
-                                   Text="{Binding SyncStatusText}"/>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="账户">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12,0,12,16">
+                        <TextBlock x:Name="AccountStatus" Style="{StaticResource Section}"/>
+                        <TextBlock Text="Gitee 用户 ID" Style="{StaticResource Section}"/>
+                        <TextBox x:Name="UserIdBox" MaxLength="64" AutomationProperties.Name="Gitee 用户 ID"/>
+                        <TextBlock Text="显示名称（可选）" Style="{StaticResource Section}"/>
+                        <TextBox x:Name="DisplayNameBox" MaxLength="64" AutomationProperties.Name="显示名称"/>
+                        <TextBlock Text="访问令牌" Style="{StaticResource Section}"/>
+                        <PasswordBox x:Name="TokenBox" MaxLength="512" Padding="6,4" MinHeight="30"
+                                     AutomationProperties.Name="访问令牌"/>
+                        <TextBlock Text="登录会连接 Gitee 验证身份。令牌由当前 Windows 账户加密保存在本机。退出登录会移除凭据并关闭同步。"
+                                   Style="{StaticResource Hint}"/>
+                        <WrapPanel>
+                            <Button Content="验证并登录" Style="{StaticResource Primary}" Click="OnSignInClick"/>
+                            <Button Content="退出登录" Click="OnSignOutClick"/>
+                        </WrapPanel>
                     </StackPanel>
-                </TabItem>
-            </TabControl>
-
-            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="关闭"
-                        Width="68"
-                        Height="30"
-                        Click="OnCloseClick"
-                        Background="{DynamicResource HoverBackground}"
-                        BorderThickness="0"
-                        Foreground="{DynamicResource PrimaryText}"
-                        Cursor="Hand"/>
-            </StackPanel>
-        </Grid>
-    </Border>
+                </ScrollViewer>
+            </TabItem>
+            <TabItem Header="云同步">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12,0,12,16">
+                        <TextBlock Text="Gitee 私有仓库 · 测试功能" Style="{StaticResource Section}"/>
+                        <TextBlock Text="同步涉及所有已授权库的库名、笔记（含已删除记录）、引用图片和标签。内容可能留在 Git 历史中。请使用专用私有仓库，首次同步时可能自动创建。"/>
+                        <TextBlock Text="HTTPS 仓库地址（可选，填写后优先使用）" Style="{StaticResource Section}"/>
+                        <TextBox x:Name="UrlBox" MaxLength="256" AutomationProperties.Name="仓库地址"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="仓库名" Style="{StaticResource Section}"/>
+                                <TextBox x:Name="RepoBox" MaxLength="100" AutomationProperties.Name="仓库名"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="分支" Style="{StaticResource Section}"/>
+                                <TextBox x:Name="BranchBox" MaxLength="100" AutomationProperties.Name="分支"/>
+                            </StackPanel>
+                        </Grid>
+                        <WrapPanel>
+                            <CheckBox x:Name="SyncBox" Margin="0,12,24,0" Content="启用云同步"/>
+                            <CheckBox x:Name="AutoSyncBox" Margin="0,12,0,0"
+                                      IsEnabled="{Binding ElementName=SyncBox, Path=IsChecked}" Content="自动同步"/>
+                        </WrapPanel>
+                        <CheckBox x:Name="AllowLibraryBox">
+                            <TextBlock x:Name="AllowLibraryLabel" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxWidth="330"/>
+                        </CheckBox>
+                        <TextBlock x:Name="LibrarySummary" Style="{StaticResource Hint}"/>
+                        <WrapPanel>
+                            <Button Content="保存同步设置" Click="OnSaveSyncClick"/>
+                            <Button Content="立即同步" Style="{StaticResource Primary}" Click="OnManualSyncClick"/>
+                            <Button Content="从云端恢复" Tag="cloud" Click="OnManageLibraryClick"/>
+                            <Button Content="解决冲突" Tag="conflicts" Click="OnManageLibraryClick"/>
+                        </WrapPanel>
+                        <TextBlock Text="立即同步和云端恢复会先保存此页设置。取消授权不会清除云端已有数据。" Style="{StaticResource Hint}"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
 </Window>

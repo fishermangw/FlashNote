@@ -16,11 +16,24 @@ public class NoteModel : INotifyPropertyChanged
     private DateTime? _targetDate;
     private DateTime _updatedAt = DateTime.Now;
     private int _version = 1;
-    private string _deviceId = Environment.MachineName;
+    private string _deviceId = LibraryIO.DeviceId;
     private bool _isDeleted;
     private int _schemaVersion = 2;
 
     public string Id { get; set; } = Guid.NewGuid().ToString();
+
+    // 不从 Markdown 接受路径和摘要。保存时用磁盘原件校验，防止切库或并行编辑覆盖数据。
+    public string LibraryPath { get; internal set; } = string.Empty;
+    internal string DiskHash { get; set; } = string.Empty;
+    internal string SourceId { get; set; } = string.Empty;
+    internal string ExtraMetadata { get; set; } = string.Empty;
+
+    public NoteModel Copy()
+    {
+        var copy = (NoteModel)MemberwiseClone();
+        copy.PropertyChanged = null;
+        return copy;
+    }
 
     public string Content
     {
@@ -53,7 +66,7 @@ public class NoteModel : INotifyPropertyChanged
 
     public bool HasImage => !string.IsNullOrEmpty(ImageName);
     public bool HasLinkedFolder => !string.IsNullOrWhiteSpace(LinkedFolderPath);
-    public string? FullPath => ImageService.GetFullPath(ImageName);
+    public string? FullPath => ImageService.GetFullPath(ImageName, LibraryPath);
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
@@ -80,7 +93,7 @@ public class NoteModel : INotifyPropertyChanged
         get => _deviceId;
         set
         {
-            _deviceId = string.IsNullOrWhiteSpace(value) ? Environment.MachineName : value;
+            _deviceId = string.IsNullOrWhiteSpace(value) ? LibraryIO.DeviceId : value;
             OnPropertyChanged();
         }
     }

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -11,161 +10,127 @@ namespace FlashNote.Services;
 
 public interface ITagService
 {
-    /// <summary>
-    /// 获取所有已知标签及其元数据
-    /// </summary>
     Task<List<TagModel>> GetAllTagsAsync();
-
-    /// <summary>
-    /// 获取特定标签的元数据，如果不存在则返回默认值
-    /// </summary>
     TagModel GetTagMetadata(string tagName);
-
-    /// <summary>
-    /// 保存或更新标签元数据
-    /// </summary>
     Task UpdateTagMetadataAsync(TagModel tag);
-
-    /// <summary>
-    /// 重命名标签（会触发所有笔记内容的更新）
-    /// </summary>
     Task RenameTagAsync(string oldName, string newName);
-
-    /// <summary>
-    /// 设置库路径（用于加载 tags.json）
-    /// </summary>
     void SetLibraryPath(string libraryPath);
 }
 
 public class TagService : ITagService
 {
     private readonly IDataService _dataService;
-    private string _tagsFilePath = "";
-    private ConcurrentDictionary<string, TagModel> _tagMetadata = new();
+    private volatile string _libraryPath;
 
     public TagService(IDataService dataService)
     {
         _dataService = dataService;
+        _libraryPath = dataService.LibraryPath;
     }
 
-    public void SetLibraryPath(string libraryPath)
+    public void SetLibraryPath(string libraryPath) =>
+        _libraryPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(libraryPath));
+
+    private void EnsureCurrent(string library)
     {
-        _tagsFilePath = Path.Combine(libraryPath, "tags.json");
-        _tagMetadata.Clear();
-        // Fire and forget load, or caller must wait. Logic simplified for now.
-        _ = LoadTagsAsync(); 
+        if (_libraryPath != library || _dataService.LibraryPath != library)
+            throw new IOException("笔记库已切换，请重新打开标签。");
     }
 
-    private async Task LoadTagsAsync()
+    // 元数据文件很小，按需读取。切换库不启动后台加载，失败也不会覆盖原有文件。
+    private Dictionary<string, TagModel> Read(string library)
     {
-        if (!File.Exists(_tagsFilePath)) return;
-
-        try
+        EnsureCurrent(library);
+        var path = Path.Combine(library, "tags.json");
+        if (LibraryIO.IsLink(path) || Directory.Exists(path))
+            throw new IOException("标签文件路径无效。");
+        var result = new Dictionary<string, TagModel>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(path)) return result;
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var tags = JsonSerializer.Deserialize<List<TagModel>>(file) ??
+            throw new InvalidDataException("标签文件格式无效。");
+        foreach (var tag in tags)
         {
-            var json = await File.ReadAllTextAsync(_tagsFilePath);
-            var tags = JsonSerializer.Deserialize<List<TagModel>>(json);
-            if (tags != null)
-            {
-                foreach (var tag in tags)
-                {
-                    _tagMetadata[tag.Name] = tag;
-                }
-            }
+            if (tag == null || string.IsNullOrWhiteSpace(tag.Name))
+                throw new InvalidDataException("标签文件中存在无效的标签。");
+            tag.LibraryPath = library;
+            result[tag.Name] = tag;
         }
-        catch 
-        { 
-            // Ignore load errors for now
-        }
-    }
-
-    private async Task SaveTagsAsync()
-    {
-        try
-        {
-            var options = new JsonSerializerOptions { WriteIndented = true };
-            var json = JsonSerializer.Serialize(_tagMetadata.Values.ToList(), options);
-            await File.WriteAllTextAsync(_tagsFilePath, json);
-        }
-        catch
-        {
-            // Ignore save errors
-        }
+        return result;
     }
 
     public async Task<List<TagModel>> GetAllTagsAsync()
     {
-        // 1. Get all tags from notes (source of truth for existence)
-        var tagsFromNotes = await _dataService.GetDynamicTagsAsync();
-        
-        var result = new List<TagModel>();
+        var library = _libraryPath;
+        var names = await _dataService.GetDynamicTagsAsync();
+        var metadata = Read(library);
+        return names.Select(t => Lookup(metadata, library, t))
+            .OrderByDescending(t => t.IsPinned).ThenBy(t => t.Name).ToList();
+    }
 
-        foreach (var tagNameOriginal in tagsFromNotes)
-        {
-            // Remove '#' prefix for metadata lookup
-            var tagName = tagNameOriginal.TrimStart('#');
-            
-            if (_tagMetadata.TryGetValue(tagName, out var metadata))
-            {
-                result.Add(metadata);
-            }
-            else
-            {
-                // Create transient model for tags without metadata
-                result.Add(new TagModel { Name = tagName });
-            }
-        }
-        
-        // Also include tags that have metadata but might not be in notes currently (optional, maybe distinct union?)
-        // For now, let's stick to what's in notes + metadata overlay.
-        
-        return result.OrderByDescending(t => t.IsPinned).ThenBy(t => t.Name).ToList();
+    private static TagModel Lookup(Dictionary<string, TagModel> tags, string library, string tag)
+    {
+        var name = tag.TrimStart('#');
+        return tags.TryGetValue(name, out var value) ? value : new TagModel { Name = name, LibraryPath = library };
     }
 
     public TagModel GetTagMetadata(string tagName)
     {
-        tagName = tagName.TrimStart('#');
-        if (_tagMetadata.TryGetValue(tagName, out var tag))
-        {
-            return tag;
-        }
-        return new TagModel { Name = tagName };
+        var library = _libraryPath;
+        return Lookup(Read(library), library, tagName);
     }
 
-    public async Task UpdateTagMetadataAsync(TagModel tag)
+    private async Task SaveAsync(string library, Action<Dictionary<string, TagModel>> update)
     {
-        _tagMetadata[tag.Name] = tag;
-        await SaveTagsAsync();
+        await LibraryIO.Gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var tags = Read(library);
+            update(tags);
+            LibraryIO.AtomicWrite(Path.Combine(library, "tags.json"), JsonSerializer.Serialize(tags.Values));
+        }
+        finally { LibraryIO.Gate.Release(); }
+    }
+
+    private static string ValidateName(string raw)
+    {
+        var tag = "#" + raw.TrimStart('#');
+        if (NoteTags.Extract(tag).FirstOrDefault() != tag)
+            throw new ArgumentException("标签名称无效。");
+        return tag[1..];
+    }
+
+    public Task UpdateTagMetadataAsync(TagModel tag)
+    {
+        var library = tag.LibraryPath ?? _libraryPath;
+        var name = ValidateName(tag.Name);
+        var copy = new TagModel { Name = name, Color = tag.Color, IsPinned = tag.IsPinned };
+        return SaveAsync(library, tags => tags[name] = copy);
     }
 
     public async Task RenameTagAsync(string oldName, string newName)
     {
-        oldName = oldName.TrimStart('#');
-        newName = newName.TrimStart('#');
+        oldName = ValidateName(oldName);
+        newName = ValidateName(newName);
+        if (oldName == newName) return;
+        var library = _libraryPath;
+        var hasMetadata = Read(library).ContainsKey(oldName);
 
-        if (string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase)) return;
-
-        // 1. Update Metadata
-        if (_tagMetadata.TryRemove(oldName, out var metadata))
+        // DataService 负责每条笔记的互斥、冲突检查和历史记录，此处不能嵌套获取同一把锁。
+        var notes = await _dataService.SearchNotesAsync("#" + oldName, "所有笔记", null, ViewModels.SortMode.CreatedDate);
+        foreach (var note in notes)
         {
-            metadata.Name = newName;
-            _tagMetadata[newName] = metadata;
-            await SaveTagsAsync();
+            EnsureCurrent(library);
+            note.Content = NoteTags.Rename(note.Content, oldName, newName);
+            await _dataService.UpdateNoteAsync(note);
         }
 
-        // 2. Batch Update Notes
-        // logic to search all notes containing #oldName and replace with #newName
-        var allNotes = await _dataService.SearchNotesAsync($"#{oldName}", "全部", null,  ViewModels.SortMode.CreatedDate); // Sort doesn't matter
-        
-        // Improved Regex for safe replacement (boundary check)
-        var regex = new System.Text.RegularExpressions.Regex($@"(?<=^|\s)#{System.Text.RegularExpressions.Regex.Escape(oldName)}(?=$|\s)");
-
-        foreach (var note in allNotes)
+        if (!hasMetadata) return;
+        await SaveAsync(library, tags =>
         {
-            if (regex.IsMatch(note.Content))
-            {
-                note.Content = regex.Replace(note.Content, $"#{newName}");
-                await _dataService.UpdateNoteAsync(note);
-            }
-        }
+            if (!tags.Remove(oldName, out var oldTag)) return;
+            oldTag.Name = newName;
+            tags.TryAdd(newName, oldTag);
+        });
     }
 }

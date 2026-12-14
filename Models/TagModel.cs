@@ -5,6 +5,7 @@ namespace FlashNote.Models;
 
 public class TagModel : INotifyPropertyChanged
 {
+    internal string? LibraryPath { get; set; }
     private string _name = string.Empty;
     private string _color = "#FF888888"; // Default Gray
     private bool _isPinned = false;

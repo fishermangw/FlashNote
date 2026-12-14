@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:helpers="clr-namespace:FlashNote.Helpers"
         xmlns:converters="clr-namespace:FlashNote.Converters"
-        Title="FlashManager" Height="600" Width="360"
+        Title="FlashManager" Height="625" Width="390" MinWidth="355" MinHeight="360" PreviewKeyDown="OnManagerKeyDown"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         Opacity="0">
@@ -51,7 +51,7 @@
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Height" Value="40"/>
-            <Setter Property="Margin" Value="0,0,15,0"/> 
+            <Setter Property="Margin" Value="0,0,8,0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -100,7 +100,7 @@
                             Background="Transparent" BorderThickness="0" Cursor="Hand"
                             Padding="0" Click="OnLibraryButtonClick">
                         <StackPanel Orientation="Horizontal">
-                            <TextBlock x:Name="CurrentLibraryName" Text="我的笔记" FontWeight="Bold" 
+                            <TextBlock x:Name="CurrentLibraryName" MaxWidth="155" TextTrimming="CharacterEllipsis" Text="我的笔记" FontWeight="Bold"
                                        Foreground="{DynamicResource PrimaryText}" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding Notes.Count, StringFormat=' ({0})'}" 
                                        Foreground="{DynamicResource SecondaryText}" VerticalAlignment="Center" Margin="5,0"/>
@@ -257,6 +257,7 @@
                     </Popup>
                     
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="设置" Click="OnOpenSettingsClick" Style="{StaticResource IconButtonStyle}"/>
                         <Button x:Name="ThemeButton" Content="BW" Click="OnToggleThemeClick"
                                 Style="{StaticResource IconButtonStyle}" FontSize="10" ToolTip="切换主题"/>
                         <Button Content="✕" Click="OnCloseClicked" 
@@ -273,7 +274,7 @@
                 
                 <Border Grid.Column="0" Background="{DynamicResource HoverBackground}" CornerRadius="6" Padding="8,4">
                     <Grid>
-                        <TextBlock Text="⌕ 搜索..." Foreground="{DynamicResource SecondaryText}" IsHitTestVisible="False" VerticalAlignment="Center">
+                        <TextBlock Text="搜索文字、#标签  ·  Ctrl+F" Foreground="{DynamicResource SecondaryText}" IsHitTestVisible="False" VerticalAlignment="Center">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Visibility" Value="Collapsed"/>
@@ -285,7 +286,7 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
-                        <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" 
+                        <TextBox x:Name="SearchBox" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
                                  Background="Transparent" BorderThickness="0" 
                                  VerticalContentAlignment="Center" Foreground="{DynamicResource PrimaryText}"
                                  CaretBrush="{DynamicResource PrimaryText}"/>
@@ -323,7 +324,7 @@
             <ListBox x:Name="NotesListBox" Grid.Row="2" ItemsSource="{Binding Notes}" 
                      BorderThickness="0" Background="{DynamicResource CardBackground}"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                     ScrollViewer.VerticalScrollBarVisibility="Hidden"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                      HorizontalContentAlignment="Stretch"
                      Padding="0,5"
                      VirtualizingPanel.IsVirtualizing="True"
@@ -362,47 +363,62 @@
                               Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
                             
                             <Grid.ContextMenu>
-                                <ContextMenu>
-                                    <MenuItem Header="归档"
-                                              Command="{Binding PlacementTarget.Tag.MarkAsDoneCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                              CommandParameter="{Binding}">
+                                <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                    <MenuItem Header="标为完成" Command="{Binding PlacementTarget.Tag.MarkAsDoneCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
                                         <MenuItem.Style>
                                             <Style TargetType="MenuItem">
-                                                <Setter Property="Visibility" Value="Visible"/>
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsDone}" Value="True">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDone}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </MenuItem.Style>
                                     </MenuItem>
-                                    <MenuItem Header="取消归档"
-                                              Command="{Binding PlacementTarget.Tag.MarkAsUndoneCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                              CommandParameter="{Binding}">
+                                    <MenuItem Header="取消归档" Command="{Binding PlacementTarget.Tag.MarkAsUndoneCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
                                         <MenuItem.Style>
                                             <Style TargetType="MenuItem">
-                                                <Setter Property="Visibility" Value="Collapsed"/>
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsDone}" Value="True">
-                                                        <Setter Property="Visibility" Value="Visible"/>
-                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDone}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </MenuItem.Style>
                                     </MenuItem>
-                                    <Separator/>
-                                    <MenuItem Header="置顶" Command="{Binding PlacementTarget.Tag.TogglePinCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
-                                    <MenuItem Header="复制" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
-                                    <MenuItem Header="关联文件夹" Command="{Binding PlacementTarget.Tag.AddFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
+                                    <MenuItem Header="10 分钟后提醒" Command="{Binding PlacementTarget.Tag.SnoozeCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <MenuItem Header="置顶 / 取消置顶" Command="{Binding PlacementTarget.Tag.TogglePinCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <MenuItem Header="复制正文" Command="{Binding PlacementTarget.Tag.CopyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
+                                    <MenuItem Header="历史版本…" Command="{Binding PlacementTarget.Tag.HistoryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
+                                    <MenuItem Header="关联本机文件夹…" Command="{Binding PlacementTarget.Tag.AddFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
                                     <MenuItem Header="打开文件夹" Command="{Binding PlacementTarget.Tag.OpenFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
                                         <MenuItem.Style>
                                             <Style TargetType="MenuItem">
-                                                <Setter Property="Visibility" Value="Visible"/>
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding HasLinkedFolder}" Value="False">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding HasLinkedFolder}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </MenuItem.Style>
@@ -410,17 +426,31 @@
                                     <MenuItem Header="清除文件夹关联" Command="{Binding PlacementTarget.Tag.ClearFolderPathCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
                                         <MenuItem.Style>
                                             <Style TargetType="MenuItem">
-                                                <Setter Property="Visibility" Value="Visible"/>
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding HasLinkedFolder}" Value="False">
-                                                        <Setter Property="Visibility" Value="Collapsed"/>
-                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                    <DataTrigger Binding="{Binding HasLinkedFolder}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </MenuItem.Style>
                                     </MenuItem>
-                                    <Separator/>
-                                    <MenuItem Header="删除" Command="{Binding PlacementTarget.Tag.DeleteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}"/>
+                                    <MenuItem Header="移到回收站" Command="{Binding PlacementTarget.Tag.DeleteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
+                                    <MenuItem Header="恢复笔记" Command="{Binding PlacementTarget.Tag.RestoreCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding}">
+                                        <MenuItem.Style>
+                                            <Style TargetType="MenuItem">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDeleted}" Value="False"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </MenuItem.Style>
+                                    </MenuItem>
                                 </ContextMenu>
                             </Grid.ContextMenu>
 
@@ -466,7 +496,7 @@
                                     </Image>
 
                                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                        <TextBlock Text="{Binding CreatedAt, StringFormat='MM-dd HH:mm'}" 
+                                        <TextBlock ToolTip="{Binding TargetDate, StringFormat='到期 {0:yyyy-MM-dd HH:mm}'}" Text="{Binding CreatedAt, StringFormat='MM-dd HH:mm'}"
                                                    Foreground="{DynamicResource SecondaryText}" FontSize="11" VerticalAlignment="Center"/>
                                         
                                         <!-- 2. 标签显示优化 (Label样式 - 仅文字颜色/描边) -->
@@ -617,78 +647,53 @@
                 </ListBox.ItemTemplate>
             </ListBox>
 
-            <Grid Grid.Row="3">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="*"/>
-                    <RowDefinition Height="Auto"/> <!-- Resize Grip Area -->
-                </Grid.RowDefinitions>
-                
-                <Border Grid.Row="0" BorderBrush="{DynamicResource SeparatorBrush}" BorderThickness="0,1,0,0">
-                    <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" PanningMode="HorizontalOnly">
-                        <ItemsControl ItemsSource="{Binding Categories}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <StackPanel Orientation="Horizontal" Margin="10,0"/>
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <RadioButton Content="{Binding}" GroupName="Cats" 
-                                                 Style="{StaticResource TabRadioButton}"
-                                                 Command="{Binding DataContext.ChangeCategoryCommand, RelativeSource={RelativeSource AncestorType=Window}}" 
-                                                 CommandParameter="{Binding}">
-                                        <RadioButton.IsChecked>
-                                            <MultiBinding Converter="{StaticResource EqualityConverter}">
-                                                <Binding Path="DataContext.CurrentCategory" RelativeSource="{RelativeSource AncestorType=Window}" Mode="OneWay"/>
-                                                <Binding Path="." Mode="OneWay"/>
-                                            </MultiBinding>
-                                        </RadioButton.IsChecked>
-                                    </RadioButton>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
-                </Border>
-                
-                <!-- Resize Grip -->
-                <Grid Grid.Row="1" Height="8" Background="Transparent" Cursor="SizeNS"
-                      PreviewMouseLeftButtonDown="OnResizeGripDown"
-                      VerticalAlignment="Bottom">
-                    <Rectangle Height="2" Width="40" Fill="{DynamicResource SeparatorBrush}" 
-                               RadiusX="1" RadiusY="1" VerticalAlignment="Center"/>
+            <StackPanel Grid.Row="3">
+                <DockPanel Margin="12,5,12,0">
+                    <Button DockPanel.Dock="Right" Content="撤销删除" Command="{Binding UndoCommand}"
+                            Visibility="{Binding CanUndo, Converter={StaticResource BooleanToVisibilityConverter}}"
+                            Style="{StaticResource IconButtonStyle}"/>
+                    <TextBlock Text="{Binding Status}" ToolTip="{Binding Status}" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource PrimaryText}" VerticalAlignment="Center" FontSize="12"/>
+                </DockPanel>
+                <DockPanel Margin="12,3,12,0">
+                    <ComboBox x:Name="CategoryPicker" DockPanel.Dock="Right" Width="128" Margin="6,5,0,5"
+                              ItemsSource="{Binding Categories}" SelectedItem="{Binding CurrentCategory, Mode=OneWay}"
+                              SelectionChanged="OnPickerChanged" ToolTip="完整标签、归档、回收站与所有笔记"/>
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Content="待办" Command="{Binding ChangeCategoryCommand}" CommandParameter="全部" Style="{StaticResource TabRadioButton}">
+                            <RadioButton.IsChecked>
+                                <MultiBinding Mode="OneWay" Converter="{StaticResource EqualityConverter}">
+                                    <Binding Path="CurrentCategory"/><Binding Path="CommandParameter" RelativeSource="{RelativeSource Self}"/>
+                                </MultiBinding>
+                            </RadioButton.IsChecked>
+                        </RadioButton>
+                        <RadioButton Content="今天" Command="{Binding ChangeCategoryCommand}" CommandParameter="今天" Style="{StaticResource TabRadioButton}">
+                            <RadioButton.IsChecked>
+                                <MultiBinding Mode="OneWay" Converter="{StaticResource EqualityConverter}">
+                                    <Binding Path="CurrentCategory"/><Binding Path="CommandParameter" RelativeSource="{RelativeSource Self}"/>
+                                </MultiBinding>
+                            </RadioButton.IsChecked>
+                        </RadioButton>
+                        <RadioButton Content="逾期" Command="{Binding ChangeCategoryCommand}" CommandParameter="逾期" Style="{StaticResource TabRadioButton}">
+                            <RadioButton.IsChecked>
+                                <MultiBinding Mode="OneWay" Converter="{StaticResource EqualityConverter}">
+                                    <Binding Path="CurrentCategory"/><Binding Path="CommandParameter" RelativeSource="{RelativeSource Self}"/>
+                                </MultiBinding>
+                            </RadioButton.IsChecked>
+                        </RadioButton>
+                        <RadioButton Content="回收站" Command="{Binding ChangeCategoryCommand}" CommandParameter="回收站" Style="{StaticResource TabRadioButton}">
+                            <RadioButton.IsChecked>
+                                <MultiBinding Mode="OneWay" Converter="{StaticResource EqualityConverter}">
+                                    <Binding Path="CurrentCategory"/><Binding Path="CommandParameter" RelativeSource="{RelativeSource Self}"/>
+                                </MultiBinding>
+                            </RadioButton.IsChecked>
+                        </RadioButton>
+                    </StackPanel>
+                </DockPanel>
+                <Grid Height="8" Background="Transparent" Cursor="SizeNS" PreviewMouseLeftButtonDown="OnResizeGripDown">
+                    <Rectangle Height="2" Width="40" Fill="{DynamicResource SeparatorBrush}" RadiusX="1" RadiusY="1" VerticalAlignment="Center"/>
                 </Grid>
-            </Grid>
-
-            <Grid Grid.Row="0" Grid.RowSpan="4" Visibility="{Binding IsEditing, Converter={StaticResource BooleanToVisibilityConverter}}">
-                  <Grid.Background>
-                      <SolidColorBrush Color="Black" Opacity="0.2"/>
-                  </Grid.Background>
-            </Grid>
-            <Grid Grid.Row="0" Grid.RowSpan="4" Visibility="{Binding IsEditing, Converter={StaticResource BooleanToVisibilityConverter}}">
-                <Border Background="{DynamicResource CardBackground}" VerticalAlignment="Center" Margin="20" CornerRadius="12" Padding="15">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="20" Opacity="0.2"/>
-                    </Border.Effect>
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <TextBlock Text="编辑笔记" FontWeight="Bold" Margin="0,0,0,10" Foreground="{DynamicResource PrimaryText}"/>
-                        <TextBox Grid.Row="1" Text="{Binding EditContentCopy, UpdateSourceTrigger=PropertyChanged}" 
-                                 AcceptsReturn="True" TextWrapping="Wrap" Height="150" 
-                                 VerticalContentAlignment="Top" Padding="5"
-                                 Background="Transparent" Foreground="{DynamicResource PrimaryText}" CaretBrush="{DynamicResource PrimaryText}"/>
-                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
-                            <Button Content="取消" Margin="0,0,10,0" Padding="10,5"
-                                    Command="{Binding CancelEditCommand}"/>
-                            <Button Content="保存" Padding="10,5" Background="{DynamicResource SelectedBorder}" BorderThickness="0" Foreground="White"
-                                    Command="{Binding SaveEditCommand}"/>
-                        </StackPanel>
-                    </Grid>
-                </Border>
-            </Grid>
+            </StackPanel>
         </Grid>
     </Border>
 </Window>

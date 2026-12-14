@@ -13,12 +13,16 @@ public class AppConfig
 
     public string Language { get; set; } = "zh-CN";
     public string ThemeId { get; set; } = "default";
+    public string Hotkey { get; set; } = "Shift+Space";
+    public bool EnableReminders { get; set; }
+    public bool AutoBackup { get; set; }
+    public bool InheritTag { get; set; }
+    public bool SubmitOnDate { get; set; }
     public bool SyncEnabled { get; set; }
     public bool AutoSync { get; set; }
     public string SyncRepositoryUrl { get; set; } = string.Empty;
     public string SyncRepositoryName { get; set; } = "flash-note";
     public string SyncBranch { get; set; } = "master";
-    public string DeviceId { get; set; } = Environment.MachineName;
 
     public AccountConfig Account { get; set; } = new();
 }
@@ -27,6 +31,5 @@ public class AccountConfig
 {
     public string UserId { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
-    public string TokenHint { get; set; } = string.Empty;
     public DateTime? LastLoginAt { get; set; }
 }
